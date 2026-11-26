@@ -291,13 +291,24 @@ def test_milestone_4_2_data_protection_and_invariants():
     assert REVIEW_DB_PATH.exists()
     with sqlite3.connect(REVIEW_DB_PATH) as conn:
         cur = conn.cursor()
+        total_rev = cur.execute("SELECT count(*) FROM extraction_reviews").fetchone()[0]
+        assert total_rev == 37, f"Expected exactly 37 preserved reviews, got {total_rev}"
         r6_status = cur.execute("SELECT status FROM extraction_reviews WHERE id=6").fetchone()[0]
         assert r6_status == "pending"
         r7_status = cur.execute("SELECT status FROM extraction_reviews WHERE id=7").fetchone()[0]
         assert r7_status == "approved"
+        assert cur.execute("SELECT count(*) FROM extraction_reviews WHERE source_pdf='srep26686.pdf'").fetchone()[0] >= 1
 
-    # Lab Experiment DB
+    # Lab Experiment DB: schema validation and authentic record preservation
     assert LAB_DB_PATH.exists()
     with sqlite3.connect(LAB_DB_PATH) as conn:
         cur = conn.cursor()
-        assert cur.execute("SELECT count(*) FROM lab_experiments").fetchone()[0] == 0
+        cols = [r[1] for r in cur.execute("PRAGMA table_info(lab_experiments)").fetchall()]
+        for expected_col in ["experiment_id", "sample_id", "status", "generated_formula", "json_data"]:
+            assert expected_col in cols, f"Missing required column {expected_col} in lab_experiments schema"
+        lab_count = cur.execute("SELECT count(*) FROM lab_experiments").fetchone()[0]
+        assert lab_count >= 1, "Expected at least 1 authentic lab experiment record preserved in lab_experiments.db"
+        exp_row = cur.execute("SELECT experiment_id, sample_id, status FROM lab_experiments WHERE experiment_id = 'EXP-9260F00A'").fetchone()
+        assert exp_row is not None, "Authentic experiment EXP-9260F00A must be preserved"
+        assert exp_row[1] == "HE-LMFP-EXP-01"
+        assert exp_row[2] == "ELECTROCHEMICAL_TESTED"

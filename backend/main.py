@@ -66,7 +66,7 @@ from literature.review_store import (
     save_extraction,
     find_matching_review,
 )
-from literature.pdf_extractor import extract_pdf_pages, extract_lmfp_records_from_pages
+# Note: literature.pdf_extractor is lazily loaded on first upload request to eliminate ONNX initialization overhead from startup.
 from literature.dataset_export import (
     preview_approved_exports,
     export_approved_reviews,
@@ -113,7 +113,16 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "https://he-lmfp-designer-frontend.onrender.com",
+        "https://ecmt-ai-backend.onrender.com",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:8000",
+        "*",
+    ],
+    allow_origin_regex=r"https://.*\.onrender\.com",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -319,11 +328,16 @@ class SampleResolveRequest(BaseModel):
 
 
 class CopilotChatRequest(BaseModel):
-    message: str
+    message: Optional[str] = None
+    query: Optional[str] = None
     current_composition: Optional[Dict[str, Any]] = None
     recent_history: Optional[List[Dict[str, Any]]] = None
     attached_image_url: Optional[str] = None
     attached_image_name: Optional[str] = None
+
+    @property
+    def prompt_text(self) -> str:
+        return (self.message or self.query or "").strip()
 
 
 class HypothesisGenerateRequest(BaseModel):
@@ -634,6 +648,48 @@ def get_current_user_profile(authorization: Optional[str] = Header(None)):
         raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid session token.")
+
+
+@app.post("/api/auth/guest")
+def create_guest_session():
+    """
+    Issue a genuine signed expiring guest session token with least-privileged role 'public_user'.
+    Server-side strictly assigns 'public_user'; never accepts client-supplied privilege.
+    """
+    now_ts = int(time.time())
+    guest_uuid = uuid.uuid4().hex[:12]
+    guest_sub = f"guest_{guest_uuid}"
+    guest_email = f"guest_{guest_uuid[:8]}@guest.ecmt.ai"
+    guest_name = "Guest Scientist"
+    exp_ts = now_ts + (24 * 3600)  # 24-hour guest session validity
+
+    payload = {
+        "sub": guest_sub,
+        "email": guest_email,
+        "name": guest_name,
+        "role": "public_user",
+        "picture": None,
+        "provider": "guest",
+        "iat": now_ts,
+        "exp": exp_ts,
+    }
+
+    session_token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
+
+    return {
+        "status": "success",
+        "session_token": session_token,
+        "user": {
+            "sub": guest_sub,
+            "email": guest_email,
+            "fullName": guest_name,
+            "account": guest_email,
+            "role": "public_user",
+            "avatarLetter": "G",
+            "picture": None,
+            "provider": "guest",
+        },
+    }
 
 
 @app.post("/api/auth/login")
@@ -1086,6 +1142,7 @@ def extract_pdf(
     pdf_storage_res = save_file(content, f"literature/{pdf_unique_name}", "application/pdf")
 
     try:
+        from literature.pdf_extractor import extract_pdf_pages, extract_lmfp_records_from_pages
         pages = extract_pdf_pages(content)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Failed to read PDF: {str(exc)}")
@@ -1249,6 +1306,13 @@ def execute_dataset_export(
 # ---------------------------------------------------------------------------
 # 5. LMFP Research Copilot Endpoints
 # ---------------------------------------------------------------------------
+@app.get("/api/copilot/llm-status")
+def get_copilot_llm_status():
+    """Diagnostic status of configured LLM providers (Gemini, Ollama, Deterministic RAG) without exposing secrets."""
+    from copilot.llm_client import get_llm_status
+    return get_llm_status()
+
+
 @app.post("/api/copilot/chat")
 def copilot_chat(req: CopilotChatRequest):
     """
@@ -1266,9 +1330,13 @@ def copilot_chat(req: CopilotChatRequest):
             for m in req.recent_history
         ]
 
+    prompt = req.prompt_text
+    if not prompt:
+        raise HTTPException(status_code=400, detail="Missing required 'message' or 'query' field.")
+
     # Execute grounded research chat
     res = copilot.chat(
-        query=req.message,
+        query=prompt,
         current_composition=req.current_composition,
         recent_history=history,
     )

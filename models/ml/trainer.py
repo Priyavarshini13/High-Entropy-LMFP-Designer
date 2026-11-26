@@ -148,7 +148,7 @@ def train_and_evaluate_target(
     }
     return final_rf, meta
 
-def train_all_models(csv_path: str) -> Dict[str, Any]:
+def train_all_models(csv_path: str, artifacts_dir: str = ARTIFACTS_DIR) -> Dict[str, Any]:
     """
     Execute full dataset loading, feature matrix extraction, model training, and artifact serialization.
     """
@@ -192,7 +192,7 @@ def train_all_models(csv_path: str) -> Dict[str, Any]:
     )
     groups_all = groups_all.to_numpy()
     
-    os.makedirs(ARTIFACTS_DIR, exist_ok=True)
+    os.makedirs(artifacts_dir, exist_ok=True)
     
     metadata = {
         "dataset_path": csv_path,
@@ -209,10 +209,10 @@ def train_all_models(csv_path: str) -> Dict[str, Any]:
         metadata["targets"][key] = meta
         
         if model is not None:
-            model_path = os.path.join(ARTIFACTS_DIR, f"model_{key}.joblib")
+            model_path = os.path.join(artifacts_dir, f"model_{key}.joblib")
             joblib.dump(model, model_path)
             
-    meta_path = os.path.join(ARTIFACTS_DIR, "ml_metadata.json")
+    meta_path = os.path.join(artifacts_dir, "ml_metadata.json")
     with open(meta_path, "w") as f:
         json.dump(metadata, f, indent=2)
         

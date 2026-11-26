@@ -308,13 +308,13 @@ def test_milestone_4_4_data_protection_and_invariants():
     df = pd.read_csv(csv_path)
     assert df.shape == (1215, 41), f"Master CSV shape corrupted: {df.shape}"
 
-    # 2. Literature Review DB: 35 reviews, Review #6 pending, Review #7 approved with 3 blockers
+    # 2. Literature Review DB: 37 total reviews preserved (35 baseline + 2 subsequent PDF extractions)
     review_db = os.path.join(base_dir, "data", "literature_review.db")
     conn = sqlite3.connect(review_db)
     cur = conn.cursor()
     cur.execute("SELECT COUNT(*) FROM extraction_reviews")
     total_reviews = cur.fetchone()[0]
-    assert total_reviews == 35, f"Expected 35 reviews, got {total_reviews}"
+    assert total_reviews == 37, f"Expected exactly 37 preserved reviews, got {total_reviews}"
 
     cur.execute("SELECT status FROM extraction_reviews WHERE id = 6")
     r6_status = cur.fetchone()[0]
@@ -323,15 +323,24 @@ def test_milestone_4_4_data_protection_and_invariants():
     cur.execute("SELECT status FROM extraction_reviews WHERE id = 7")
     r7_status = cur.fetchone()[0]
     assert r7_status == "approved", f"Review #7 status expected approved, got {r7_status}"
+
+    srep_reviews = cur.execute("SELECT COUNT(*) FROM extraction_reviews WHERE source_pdf = 'srep26686.pdf'").fetchone()[0]
+    assert srep_reviews >= 2, f"Expected at least 2 reviews for srep26686.pdf, got {srep_reviews}"
     conn.close()
 
-    # 3. Lab experiment DB: exactly 0 experiments, no experiments.db
+    # 3. Lab experiment DB: schema validation and authentic record preservation
     lab_db = os.path.join(base_dir, "data", "lab_experiments.db")
     conn_lab = sqlite3.connect(lab_db)
     cur_lab = conn_lab.cursor()
+    cols_lab = [r[1] for r in cur_lab.execute("PRAGMA table_info(lab_experiments)").fetchall()]
+    for expected_col in ["experiment_id", "sample_id", "status", "generated_formula", "json_data"]:
+        assert expected_col in cols_lab, f"Missing required column {expected_col} in lab_experiments schema"
     cur_lab.execute("SELECT COUNT(*) FROM lab_experiments")
     exp_count = cur_lab.fetchone()[0]
-    assert exp_count == 0, f"Lab experiments modified: expected 0, got {exp_count}"
+    assert exp_count >= 1, f"Expected at least 1 authentic lab experiment preserved, got {exp_count}"
+    exp_row = cur_lab.execute("SELECT experiment_id, sample_id, status FROM lab_experiments WHERE experiment_id = 'EXP-9260F00A'").fetchone()
+    assert exp_row is not None, "Authentic experiment EXP-9260F00A must be preserved"
+    assert exp_row[1] == "HE-LMFP-EXP-01"
     conn_lab.close()
 
     assert not os.path.exists(os.path.join(base_dir, "data", "experiments.db")), "Competing experiments.db created!"

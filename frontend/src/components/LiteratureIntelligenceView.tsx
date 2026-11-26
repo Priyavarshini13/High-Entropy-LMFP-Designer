@@ -6,8 +6,28 @@ import {
   type PdfExtractionResponse,
   type MaterialSampleEntity,
 } from "../api";
+import type { AuthUser } from "./AuthView";
 
-export const LiteratureIntelligenceView: React.FC = () => {
+interface LiteratureIntelligenceViewProps {
+  currentUser?: AuthUser | null;
+  onNavigate?: (dest: string) => void;
+}
+
+export const LiteratureIntelligenceView: React.FC<LiteratureIntelligenceViewProps> = ({
+  currentUser,
+  onNavigate,
+}) => {
+  const storedUser: AuthUser | null = currentUser || (() => {
+    try {
+      const s = localStorage.getItem("ecmt_ai_user");
+      return s ? JSON.parse(s) : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  const isPrivileged = storedUser?.role === "researcher" || storedUser?.role === "admin";
+
   const [reviews, setReviews] = useState<ReviewRecord[]>([]);
   const [activeTab, setActiveTab] = useState<"all" | "pending" | "approved" | "rejected">("pending");
   const [loading, setLoading] = useState(true);
@@ -69,6 +89,10 @@ export const LiteratureIntelligenceView: React.FC = () => {
   const [suppSuccessMsg, setSuppSuccessMsg] = useState<string | null>(null);
 
   const fetchReviews = () => {
+    if (!isPrivileged) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     api
       .getReviews(activeTab === "all" ? undefined : activeTab)
@@ -84,6 +108,10 @@ export const LiteratureIntelligenceView: React.FC = () => {
 
   const handleUploadSupporting = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isPrivileged) {
+      alert("Insufficient permissions: Researcher access required to upload supporting characterization documents.");
+      return;
+    }
     if (!suppFile) return;
     setSuppUploading(true);
     setSuppSuccessMsg(null);
@@ -100,10 +128,18 @@ export const LiteratureIntelligenceView: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!isPrivileged) {
+      setLoading(false);
+      return;
+    }
     fetchReviews();
-  }, [activeTab]);
+  }, [activeTab, isPrivileged]);
 
   const fetchSamples = () => {
+    if (!isPrivileged) {
+      setSamplesLoading(false);
+      return;
+    }
     setSamplesLoading(true);
     const minCrateVal = sampleMinCrateFilter ? parseFloat(sampleMinCrateFilter) : undefined;
     api
@@ -122,8 +158,12 @@ export const LiteratureIntelligenceView: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!isPrivileged) {
+      setSamplesLoading(false);
+      return;
+    }
     fetchSamples();
-  }, [sampleDopantFilter, sampleMinCrateFilter]);
+  }, [sampleDopantFilter, sampleMinCrateFilter, isPrivileged]);
 
   const handleOpenSampleModal = (sample: MaterialSampleEntity) => {
     setSelectedSample(sample);
@@ -134,6 +174,10 @@ export const LiteratureIntelligenceView: React.FC = () => {
   };
 
   const handleSaveSampleResolution = async () => {
+    if (!isPrivileged) {
+      alert("Insufficient permissions: Researcher access required to update sample resolutions.");
+      return;
+    }
     if (!selectedSample) return;
     setSampleUpdateLoading(true);
     try {
@@ -170,6 +214,10 @@ export const LiteratureIntelligenceView: React.FC = () => {
   };
 
   const handleSaveReviewStatus = async (status: "approved" | "rejected" | "pending") => {
+    if (!isPrivileged) {
+      alert("Insufficient permissions: Researcher access required to update review decisions.");
+      return;
+    }
     if (!selectedReview) return;
     try {
       const updatedData = {
@@ -231,6 +279,10 @@ export const LiteratureIntelligenceView: React.FC = () => {
   };
 
   const handleStartExtraction = async () => {
+    if (!isPrivileged) {
+      alert("Insufficient permissions: Researcher access required to extract PDFs.");
+      return;
+    }
     if (!selectedFile) return;
     setUploadStatus("uploading");
     setUploadError(null);
@@ -292,6 +344,10 @@ export const LiteratureIntelligenceView: React.FC = () => {
   };
 
   const handleOpenExportPreview = async () => {
+    if (!isPrivileged) {
+      alert("Insufficient permissions: Researcher access required to preview dataset exports.");
+      return;
+    }
     setShowExportDrawer(true);
     setExportLoading(true);
     setExportMsg(null);
@@ -306,6 +362,10 @@ export const LiteratureIntelligenceView: React.FC = () => {
   };
 
   const handleRunExport = async (dryRun: boolean) => {
+    if (!isPrivileged) {
+      alert("Insufficient permissions: Researcher access required to export datasets.");
+      return;
+    }
     try {
       const res = await api.executeExport(dryRun);
       setExportMsg(res.message);
@@ -336,6 +396,65 @@ export const LiteratureIntelligenceView: React.FC = () => {
           </button>
         </div>
       </section>
+
+      {!isPrivileged && (
+        <div
+          className="card"
+          style={{
+            marginBottom: 20,
+            padding: "20px 24px",
+            border: "1px solid #fed7aa",
+            background: "#fffbeb",
+            borderRadius: "10px",
+          }}
+        >
+          <div style={{ display: "flex", gap: "14px", alignItems: "flex-start" }}>
+            <span style={{ fontSize: "24px" }}>🔒</span>
+            <div style={{ flex: 1 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                <h3 style={{ margin: 0, fontSize: "15px", color: "#9a3412", fontWeight: 600 }}>
+                  ECMT Researcher Access Restricted
+                </h3>
+                <span className="badge badge-amber">PUBLIC ACCESS MODE</span>
+              </div>
+              <p style={{ margin: "0 0 10px", fontSize: "13px", color: "#78350f", lineHeight: 1.5 }}>
+                The Literature Review Queue, Sample Entity Disambiguation Graph, Automated PDF Ingestion, and Supporting
+                Micrograph / XRD uploads contain proprietary ECMT research data and require verified ECMT Researcher credentials.
+                You are currently viewing as <strong>{storedUser?.fullName || "Guest Scientist"}</strong> ({storedUser?.role || "public_user"}).
+              </p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                <span style={{ fontSize: "12px", fontWeight: 600, color: "#9a3412" }}>
+                  Available Public Research Features:
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onNavigate?.("ECMT AI")}
+                  style={{ background: "#ffffff", borderColor: "#fcd34d", fontSize: "12px" }}
+                >
+                  ⚛ ECMT AI Copilot
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onNavigate?.("Materials Designer")}
+                  style={{ background: "#ffffff", borderColor: "#fcd34d", fontSize: "12px" }}
+                >
+                  ⚗ Materials Designer
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onNavigate?.("Property Prediction")}
+                  style={{ background: "#ffffff", borderColor: "#fcd34d", fontSize: "12px" }}
+                >
+                  📊 Property Prediction
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Optional Supporting Characterization Upload Card */}
       {showSupportingUpload && (
@@ -730,6 +849,17 @@ export const LiteratureIntelligenceView: React.FC = () => {
             </div>
           ) : error ? (
             <div className="error-banner">{error}</div>
+          ) : !isPrivileged ? (
+            <div className="empty-state" style={{ padding: "36px 20px" }}>
+              <span style={{ fontSize: "28px", display: "block", marginBottom: 8 }}>🔒</span>
+              <strong style={{ fontSize: "14px", color: "var(--text-main)", display: "block", marginBottom: 4 }}>
+                Private Literature Extraction Queue
+              </strong>
+              <p style={{ color: "var(--text-muted)", fontSize: "13px", maxWidth: "480px", margin: "0 auto" }}>
+                Extracted research literature records and curation queues are confidential to authorized ECMT researchers.
+                Sign in with an approved researcher account to review or curate extractions.
+              </p>
+            </div>
           ) : reviews.length === 0 ? (
             <div className="empty-state">
               <p>No records found in the "{activeTab}" queue.</p>
@@ -881,6 +1011,16 @@ export const LiteratureIntelligenceView: React.FC = () => {
             <div className="loading-state">
               <div className="spinner" />
               <p>Loading resolved MaterialSample entity graphs...</p>
+            </div>
+          ) : !isPrivileged ? (
+            <div className="empty-state" style={{ padding: "36px 20px" }}>
+              <span style={{ fontSize: "28px", display: "block", marginBottom: 8 }}>🔒</span>
+              <strong style={{ fontSize: "14px", color: "var(--text-main)", display: "block", marginBottom: 4 }}>
+                Private Material Sample Entity Graph
+              </strong>
+              <p style={{ color: "var(--text-muted)", fontSize: "13px", maxWidth: "480px", margin: "0 auto" }}>
+                Sample disambiguation and electrochemical entity provenance records are confidential to authorized ECMT researchers.
+              </p>
             </div>
           ) : samples.length === 0 ? (
             <div className="empty-state">

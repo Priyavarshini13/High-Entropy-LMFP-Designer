@@ -1,9 +1,35 @@
 """Extract text and LMFP literature data from research-paper PDFs."""
 
 import re
+import threading
 from dataclasses import asdict
-from typing import Any
-import fitz  # PyMuPDF
+from typing import Any, Optional
+
+# Thread-safe lazy-loading of PyMuPDF (fitz) to avoid ONNX/layout engine startup overhead
+_fitz_module = None
+_fitz_lock = threading.Lock()
+_fitz_load_error: Optional[str] = None
+
+
+def _get_fitz():
+    """Thread-safe lazy initialization of PyMuPDF on first use."""
+    global _fitz_module, _fitz_load_error
+    if _fitz_module is not None:
+        return _fitz_module
+    if _fitz_load_error is not None:
+        raise RuntimeError(f"PyMuPDF library failed to load: {_fitz_load_error}")
+
+    with _fitz_lock:
+        if _fitz_module is not None:
+            return _fitz_module
+        try:
+            import fitz
+            _fitz_module = fitz
+            return _fitz_module
+        except Exception as exc:
+            _fitz_load_error = str(exc)
+            raise RuntimeError(f"Failed to initialize PyMuPDF library: {exc}") from exc
+
 
 from literature.composition_parser import parse_lmfp_composition
 from literature.ollama_extractor import parse_lmfp_doping_table
@@ -43,6 +69,7 @@ def extract_pdf_pages(pdf_bytes: bytes) -> list[dict]:
         raise ValueError("The uploaded PDF is empty.")
 
     pages = []
+    fitz = _get_fitz()
 
     try:
         with fitz.open(stream=pdf_bytes, filetype="pdf") as document:

@@ -17,7 +17,14 @@ from .models import LabExperiment, ExperimentStatus
 DEFAULT_DB_PATH = os.path.join("data", "lab_experiments.db")
 
 
-def get_database_mode_info() -> Dict[str, Any]:
+def _resolve_db_path(db_path: Optional[str] = None) -> str:
+    """Resolve database path, respecting environment overrides for isolated test runs."""
+    if db_path is not None:
+        return db_path
+    return os.environ.get("LAB_EXPERIMENTS_DB_PATH") or DEFAULT_DB_PATH
+
+
+def get_database_mode_info(db_path: Optional[str] = None) -> Dict[str, Any]:
     """
     Return database connection mode details.
     
@@ -35,7 +42,7 @@ def get_database_mode_info() -> Dict[str, Any]:
     return {
         "mode": "LOCAL_MODE",
         "engine": "SQLite File Database",
-        "db_path": DEFAULT_DB_PATH,
+        "db_path": _resolve_db_path(db_path),
         "is_local_sqlite": True
     }
 
@@ -74,14 +81,15 @@ def _get_pg_connection(db_url: str):
         raise
 
 
-def _get_sqlite_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    conn = sqlite3.connect(db_path)
+def _get_sqlite_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
+    resolved_path = _resolve_db_path(db_path)
+    os.makedirs(os.path.dirname(resolved_path), exist_ok=True)
+    conn = sqlite3.connect(resolved_path)
     conn.row_factory = sqlite3.Row
     return conn
 
 
-def init_db(db_path: str = DEFAULT_DB_PATH):
+def init_db(db_path: Optional[str] = None):
     """Initialize database schema (SQLite or PostgreSQL) if missing."""
     db_url = os.environ.get("DATABASE_URL")
     if db_url:
@@ -122,7 +130,7 @@ def init_db(db_path: str = DEFAULT_DB_PATH):
         conn.close()
 
 
-def save_experiment(exp: LabExperiment, db_path: str = DEFAULT_DB_PATH) -> str:
+def save_experiment(exp: LabExperiment, db_path: Optional[str] = None) -> str:
     """Save or update a LabExperiment record in current database backend."""
     init_db(db_path)
     exp.updated_at = datetime.now().isoformat()
@@ -168,7 +176,7 @@ def save_experiment(exp: LabExperiment, db_path: str = DEFAULT_DB_PATH) -> str:
     return exp.experiment_id
 
 
-def load_experiment(experiment_id: str, db_path: str = DEFAULT_DB_PATH) -> Optional[LabExperiment]:
+def load_experiment(experiment_id: str, db_path: Optional[str] = None) -> Optional[LabExperiment]:
     """Load a single LabExperiment by ID."""
     init_db(db_path)
     db_url = os.environ.get("DATABASE_URL")
@@ -195,7 +203,7 @@ def load_experiment(experiment_id: str, db_path: str = DEFAULT_DB_PATH) -> Optio
     return LabExperiment.from_dict(data_dict)
 
 
-def list_experiments(db_path: str = DEFAULT_DB_PATH) -> List[LabExperiment]:
+def list_experiments(db_path: Optional[str] = None) -> List[LabExperiment]:
     """Return all stored LabExperiment records sorted by updated_at descending."""
     init_db(db_path)
     db_url = os.environ.get("DATABASE_URL")
@@ -223,12 +231,12 @@ def list_experiments(db_path: str = DEFAULT_DB_PATH) -> List[LabExperiment]:
         return experiments
 
 
-def update_experiment(exp: LabExperiment, db_path: str = DEFAULT_DB_PATH) -> str:
+def update_experiment(exp: LabExperiment, db_path: Optional[str] = None) -> str:
     """Update an existing LabExperiment record."""
     return save_experiment(exp, db_path)
 
 
-def delete_experiment(experiment_id: str, db_path: str = DEFAULT_DB_PATH) -> bool:
+def delete_experiment(experiment_id: str, db_path: Optional[str] = None) -> bool:
     """Delete a LabExperiment record by ID."""
     init_db(db_path)
     db_url = os.environ.get("DATABASE_URL")
@@ -250,7 +258,7 @@ def delete_experiment(experiment_id: str, db_path: str = DEFAULT_DB_PATH) -> boo
         return deleted
 
 
-def export_experiments_to_csv(output_path: str = os.path.join("data", "lab_experiments_export.csv"), db_path: str = DEFAULT_DB_PATH) -> str:
+def export_experiments_to_csv(output_path: str = os.path.join("data", "lab_experiments_export.csv"), db_path: Optional[str] = None) -> str:
     """Export flattened overview of all experiments to CSV."""
     experiments = list_experiments(db_path)
     rows = []
@@ -287,7 +295,7 @@ def export_experiments_to_csv(output_path: str = os.path.join("data", "lab_exper
     return output_path
 
 
-def export_experiments_to_json(output_path: str = os.path.join("data", "lab_experiments_export.json"), db_path: str = DEFAULT_DB_PATH) -> str:
+def export_experiments_to_json(output_path: str = os.path.join("data", "lab_experiments_export.json"), db_path: Optional[str] = None) -> str:
     """Export complete JSON representation of all experiments."""
     experiments = list_experiments(db_path)
     data_list = [exp.to_dict() for exp in experiments]

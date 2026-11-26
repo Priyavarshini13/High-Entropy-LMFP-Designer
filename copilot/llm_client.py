@@ -1,4 +1,18 @@
-"""Client for local Ollama Qwen3-4B model with robust error handling and timeout fallbacks."""
+"""
+Unified LLM Client for ECMT AI Copilot.
+
+Supports a configurable multi-provider architecture:
+- Local Development: Local Ollama with Qwen3-4B (default when running locally with Ollama active).
+- Render Production: Hosted Google Gemini API (default: 'gemini-2.0-flash' or configured via GEMINI_MODEL).
+- Fallback: Deterministic scientific RAG synthesis when LLM is unavailable or unconfigured.
+
+Configuration Environment Variables:
+- LLM_PROVIDER: 'auto' (default), 'gemini', 'ollama', or 'deterministic'
+- GEMINI_API_KEY: Server-side Google Gemini API key (never exposed to client).
+- GEMINI_MODEL: Gemini model identifier (default: 'gemini-2.0-flash').
+- OLLAMA_HOST: Local Ollama URL (default: 'http://127.0.0.1:11434').
+- OLLAMA_MODEL: Ollama model name (default: 'qwen3:4b').
+"""
 
 import os
 import json
@@ -8,15 +22,22 @@ import time
 import urllib.request
 import urllib.error
 from urllib.parse import urlparse
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
-
+# Configuration
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_API_URL = f"{OLLAMA_HOST}/api/generate"
 OLLAMA_TAGS_URL = f"{OLLAMA_HOST}/api/tags"
 PRIMARY_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:4b")
 
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash").strip()
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
+LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "auto").strip().lower()
+
 _OLLAMA_STATUS_CACHE: Dict[str, Any] = {"status": None, "timestamp": 0.0}
+_GEMINI_STATUS_CACHE: Dict[str, Any] = {"status": None, "timestamp": 0.0}
 
 
 def strip_internal_reasoning(text: str) -> str:
@@ -84,13 +105,10 @@ def strip_internal_reasoning(text: str) -> str:
         lower_line = stripped.lower()
 
         if in_planning_preamble:
-            # Check if this line is an internal reasoning indicator
             if any(lower_line.startswith(p) for p in planning_indicators):
                 continue
-            # Check if line looks like planning bullet: e.g. "1. Analyze dopants...", "2. Check literature..."
             if re.match(r"^\d+\.\s*(?:analyze|examine|look at|review|check|retrieve|compare|filter)\b", lower_line):
                 continue
-            # If we hit an actual scientific header or non-planning text
             if stripped.startswith("###") or stripped.startswith("**Direct Answer") or stripped.startswith("Direct Answer:"):
                 in_planning_preamble = False
                 cleaned_lines.append(line)
@@ -182,3 +200,150 @@ def call_qwen_model(
     except Exception as exc:
         print(f"[Copilot LLM Client] Ollama inference failed/timed out: {exc}")
         return None
+
+
+def call_gemini_model(
+    prompt: str,
+    system_prompt: Optional[str] = None,
+    timeout_s: float = 45.0,
+    model_name: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Send prompt to Google Gemini API (e.g. gemini-2.0-flash).
+    Returns clean response text or None if the API fails, rate-limits, or times out.
+    """
+    key = api_key or GEMINI_API_KEY
+    if not key:
+        print("[Copilot LLM Client] Gemini inference skipped: GEMINI_API_KEY is not configured.")
+        return None
+
+    model = model_name or GEMINI_MODEL
+    url = f"{GEMINI_BASE_URL}/{model}:generateContent?key={key}"
+
+    payload: Dict[str, Any] = {
+        "contents": [
+            {
+                "parts": [{"text": prompt}]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.1,
+            "topP": 0.9,
+            "maxOutputTokens": 1024,
+        },
+    }
+    if system_prompt:
+        payload["systemInstruction"] = {
+            "parts": [{"text": system_prompt}]
+        }
+
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json", "User-Agent": "HE-LMFP-Copilot/2.0"},
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            candidates = body.get("candidates", [])
+            if candidates:
+                parts = candidates[0].get("content", {}).get("parts", [])
+                if parts:
+                    raw_text = parts[0].get("text", "")
+                    return strip_thinking_tokens(raw_text)
+            print("[Copilot LLM Client] Gemini returned empty candidate list.")
+            return None
+    except urllib.error.HTTPError as http_err:
+        if http_err.code == 429:
+            print("[Copilot LLM Client] Gemini rate limit exceeded (HTTP 429).")
+        else:
+            raw_err = http_err.read().decode("utf-8", errors="replace")[:200]
+            print(f"[Copilot LLM Client] Gemini API HTTP {http_err.code}: {raw_err}")
+        return None
+    except Exception as exc:
+        print(f"[Copilot LLM Client] Gemini API request failed: {exc}")
+        return None
+
+
+def get_llm_status() -> Dict[str, Any]:
+    """
+    Return diagnostic status of configured LLM providers without exposing credentials.
+    """
+    gemini_configured = bool(GEMINI_API_KEY)
+    ollama_online = check_ollama_status(timeout_s=0.5)
+
+    # Determine effective active provider
+    if LLM_PROVIDER == "gemini":
+        active_provider = "gemini" if gemini_configured else "none"
+    elif LLM_PROVIDER == "ollama":
+        active_provider = "ollama" if ollama_online else "none"
+    elif LLM_PROVIDER == "deterministic":
+        active_provider = "deterministic"
+    else:  # auto
+        if gemini_configured:
+            active_provider = "gemini"
+        elif ollama_online:
+            active_provider = "ollama"
+        else:
+            active_provider = "deterministic"
+
+    return {
+        "active_provider": active_provider,
+        "configured_setting": LLM_PROVIDER,
+        "gemini": {
+            "configured": gemini_configured,
+            "model": GEMINI_MODEL,
+            "status": "ready" if gemini_configured else "not_configured",
+        },
+        "ollama": {
+            "configured": True,
+            "host": OLLAMA_HOST,
+            "model": PRIMARY_MODEL,
+            "status": "online" if ollama_online else "offline",
+        },
+        "fallback_available": True,
+        "fallback_engine": "deterministic_literature_rag",
+    }
+
+
+def dispatch_llm_generation(
+    prompt: str,
+    system_prompt: Optional[str] = None,
+    timeout_s: float = 60.0,
+    force_deterministic: bool = False,
+) -> Tuple[Optional[str], str]:
+    """
+    Dispatch prompt to the appropriate configured LLM provider.
+    Returns:
+        (response_text, inference_source_label)
+    If all LLM options fail or are disabled, returns (None, "deterministic_literature_rag").
+    """
+    if force_deterministic or LLM_PROVIDER == "deterministic":
+        return None, "deterministic_literature_rag"
+
+    # 1. Try Gemini if selected or in auto mode with key present
+    if (LLM_PROVIDER in ("auto", "gemini")) and GEMINI_API_KEY:
+        res = call_gemini_model(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            timeout_s=min(timeout_s, 45.0),
+        )
+        if res:
+            return res, f"hosted_gemini:{GEMINI_MODEL}"
+
+    # 2. Try Ollama if selected or in auto mode with local daemon responsive
+    if (LLM_PROVIDER in ("auto", "ollama")) and check_ollama_status(timeout_s=0.5):
+        res = call_qwen_model(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            timeout_s=timeout_s,
+        )
+        if res:
+            return res, f"local_ollama:{PRIMARY_MODEL}"
+
+    # 3. Fallback to deterministic synthesis
+    return None, "deterministic_literature_rag"
+

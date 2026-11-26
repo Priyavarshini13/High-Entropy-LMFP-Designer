@@ -1,11 +1,17 @@
 import React, { useEffect, useState } from "react";
-import { api, type CandidateComposition } from "../api";
+import { api, type CandidateComposition, type SharedCandidateComposition } from "../api";
 
 interface ProjectsViewProps {
   onNavigate: (section: string) => void;
+  onSimulateCandidate?: (candidate: SharedCandidateComposition) => void;
+  onInspectCandidate?: (candidate: SharedCandidateComposition) => void;
 }
 
-export const ProjectsView: React.FC<ProjectsViewProps> = ({ onNavigate }) => {
+export const ProjectsView: React.FC<ProjectsViewProps> = ({
+  onNavigate,
+  onSimulateCandidate,
+  onInspectCandidate,
+}) => {
   const [candidates, setCandidates] = useState<CandidateComposition[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -107,15 +113,45 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ onNavigate }) => {
                 <div style={{ display: "flex", gap: "8px" }}>
                   <button
                     className="btn btn-secondary btn-sm"
-                    onClick={() => onNavigate("Property Prediction")}
+                    onClick={() => {
+                      const shared: SharedCandidateComposition = {
+                        name: c.name,
+                        formula_string: c.formula_string,
+                        mn_ratio: c.mn_ratio,
+                        fe_ratio: c.fe_ratio,
+                        dopants: c.dopants,
+                        carbon_wt: c.carbon_wt,
+                      };
+                      if (onSimulateCandidate) {
+                        onSimulateCandidate(shared);
+                      } else {
+                        onNavigate("Property Prediction");
+                      }
+                    }}
                     style={{ fontSize: "12px" }}
+                    title={`Run machine learning property simulation on ${c.name}`}
                   >
                     Simulate
                   </button>
                   <button
                     className="btn btn-primary btn-sm"
-                    onClick={() => onNavigate("Materials Designer")}
+                    onClick={() => {
+                      const shared: SharedCandidateComposition = {
+                        name: c.name,
+                        formula_string: c.formula_string,
+                        mn_ratio: c.mn_ratio,
+                        fe_ratio: c.fe_ratio,
+                        dopants: c.dopants,
+                        carbon_wt: c.carbon_wt,
+                      };
+                      if (onInspectCandidate) {
+                        onInspectCandidate(shared);
+                      } else {
+                        onNavigate("Materials Designer");
+                      }
+                    }}
                     style={{ fontSize: "12px" }}
+                    title={`Inspect and adjust composition of ${c.name} in Materials Designer`}
                   >
                     Inspect
                   </button>

@@ -622,3 +622,134 @@ def test_23_uploads_path_traversal_rejection():
     )
     assert res.status_code == 400
     assert "strictly prohibited" in res.json()["detail"]
+
+
+def test_24_guest_session_creation_success():
+    """Gate 24: Verify guest session creation returns a signed 24h JWT with public_user role."""
+    res = client.post("/api/auth/guest")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "success"
+    assert "session_token" in data
+    assert data["user"]["role"] == "public_user"
+    assert data["user"]["provider"] == "guest"
+    assert data["user"]["fullName"] == "Guest Scientist"
+    assert data["user"]["sub"].startswith("guest_")
+
+    # Cryptographically verify the session token with JWT_SECRET
+    decoded = jwt.decode(data["session_token"], JWT_SECRET, algorithms=["HS256"])
+    assert decoded["sub"] == data["user"]["sub"]
+    assert decoded["role"] == "public_user"
+    assert decoded["provider"] == "guest"
+    assert decoded["exp"] - decoded["iat"] == 24 * 3600
+
+
+def test_25_guest_never_receives_researcher_or_admin():
+    """Gate 25: Verify guest session rejects client-supplied roles and strictly assigns public_user."""
+    # Attempt privilege escalation via JSON payload
+    res = client.post("/api/auth/guest", json={"role": "admin", "provider": "admin"})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["user"]["role"] == "public_user"
+
+    decoded = jwt.decode(data["session_token"], JWT_SECRET, algorithms=["HS256"])
+    assert decoded["role"] == "public_user"
+    assert decoded["role"] != "admin"
+    assert decoded["role"] != "researcher"
+
+
+def test_26_guest_permitted_public_endpoints():
+    """Gate 26: Verify guest authenticated session can access public research endpoints."""
+    guest_res = client.post("/api/auth/guest")
+    guest_token = guest_res.json()["session_token"]
+    headers = {"Authorization": f"Bearer {guest_token}"}
+
+    # 1. /api/auth/me returns verified guest profile
+    me_res = client.get("/api/auth/me", headers=headers)
+    assert me_res.status_code == 200
+    assert me_res.json()["authenticated"] is True
+    assert me_res.json()["user"]["role"] == "public_user"
+    assert me_res.json()["user"]["provider"] == "guest"
+
+    # 2. Materials validation
+    mat_res = client.post(
+        "/api/materials/validate",
+        json={"mn_ratio": 0.65, "fe_ratio": 0.26, "dopants": [{"symbol": "Mg", "fraction": 0.045, "oxidation_state": 2}]},
+        headers=headers,
+    )
+    assert mat_res.status_code == 200
+    assert "formula" in mat_res.json()
+
+    # 3. Dopants reference
+    dop_res = client.get("/api/materials/dopants", headers=headers)
+    assert dop_res.status_code == 200
+
+    # 4. Generate candidates
+    cand_res = client.post("/api/materials/generate-candidates", headers=headers)
+    assert cand_res.status_code == 200
+
+    # 5. ML predictions
+    pred_res = client.post(
+        "/api/predictions/predict",
+        json={"mn_ratio": 0.65, "fe_ratio": 0.35, "dopants": []},
+        headers=headers,
+    )
+    assert pred_res.status_code == 200
+
+    # 6. Prediction evaluation
+    eval_res = client.get("/api/predictions/evaluation", headers=headers)
+    assert eval_res.status_code == 200
+
+    # 7. Comparison matrix
+    comp_res = client.post(
+        "/api/experiments/compare",
+        json={"mn_ratio": 0.65, "fe_ratio": 0.26},
+        headers=headers,
+    )
+    assert comp_res.status_code == 200
+
+    # 8. Dashboard stats
+    dash_res = client.get("/api/dashboard", headers=headers)
+    assert dash_res.status_code == 200
+
+    # 9. Copilot trends & gaps
+    assert client.get("/api/copilot/trends", headers=headers).status_code == 200
+    assert client.get("/api/copilot/gaps", headers=headers).status_code == 200
+    assert client.get("/api/copilot/conflicts", headers=headers).status_code == 200
+    assert client.get("/api/copilot/hypotheses", headers=headers).status_code == 200
+
+
+def test_27_guest_denied_private_researcher_endpoints():
+    """Gate 27: Verify guest session is strictly rejected with HTTP 403 on private researcher endpoints."""
+    guest_res = client.post("/api/auth/guest")
+    guest_token = guest_res.json()["session_token"]
+    headers = {"Authorization": f"Bearer {guest_token}"}
+
+    # Experiments CRUD
+    assert client.get("/api/experiments", headers=headers).status_code == 403
+    assert client.get("/api/experiments/EXP-9260F00A", headers=headers).status_code == 403
+    assert client.get("/api/experiments/database-info", headers=headers).status_code == 403
+    assert client.post("/api/experiments", json={"sample_id": "TEST"}, headers=headers).status_code == 403
+    assert client.delete("/api/experiments/EXP-9260F00A", headers=headers).status_code == 403
+
+    # Literature curation & entity graph
+    assert client.get("/api/literature/reviews", headers=headers).status_code == 403
+    assert client.get("/api/literature/reviews/1", headers=headers).status_code == 403
+    assert client.get("/api/literature/samples", headers=headers).status_code == 403
+    assert client.post("/api/literature/export", json={}, headers=headers).status_code == 403
+
+    # Private file storage
+    assert client.get("/api/storage/file/literature/test.pdf", headers=headers).status_code == 403
+    assert client.get("/uploads/images/sample.png", headers=headers).status_code == 403
+
+
+def test_28_database_records_remain_unchanged():
+    """Gate 28: Verify existing experiment records remain intact and unchanged."""
+    from experiments.storage import load_experiment, list_experiments, DEFAULT_DB_PATH
+    exps = list_experiments(DEFAULT_DB_PATH)
+    assert len(exps) >= 1
+    baseline = load_experiment("EXP-9260F00A", db_path=DEFAULT_DB_PATH)
+    assert baseline is not None
+    assert baseline.experiment_id == "EXP-9260F00A"
+    assert baseline.sample_id == "HE-LMFP-EXP-01"
+    assert baseline.status.value == "ELECTROCHEMICAL_TESTED"

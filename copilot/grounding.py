@@ -217,7 +217,8 @@ def build_comparison_table_from_matches(matches: List[RetrievalMatch]) -> Option
         if ret is not None:
             ret_str = f"{ret}%"
             if cycles and ret_crate:
-                ret_str += f" ({cycles} cyc, {ret_crate}C)"
+                crate_val = int(ret_crate) if isinstance(ret_crate, (int, float)) and ret_crate == int(ret_crate) else ret_crate
+                ret_str += f" ({cycles} cyc, {crate_val}C)"
             elif cycles:
                 ret_str += f" ({cycles} cyc)"
         elif cycles and ("long life" in (p.text or "").lower() or "stable" in (p.text or "").lower()):
@@ -812,9 +813,13 @@ class DynamicScientificSynthesizer:
 
         direct_parts = [f"In {top_prof.paper_id}, sample '{top_prof.sample_label}' ({top_prof.composition})"]
         if top_cap:
-            direct_parts.append(f"delivered {top_cap.value} {top_cap.unit} discharge capacity at {top_cap.c_rate}C")
+            crate_val = int(top_cap.c_rate) if top_cap.c_rate == int(top_cap.c_rate) else top_cap.c_rate
+            direct_parts.append(f"delivered {top_cap.value} {top_cap.unit} discharge capacity at {crate_val}C")
         if top_ret:
             cond_str = f" after {top_ret.cycle_count} cycles" if top_ret.cycle_count else ""
+            if top_ret.c_rate is not None:
+                crate_val = int(top_ret.c_rate) if top_ret.c_rate == int(top_ret.c_rate) else top_ret.c_rate
+                cond_str += f" at {crate_val}C"
             direct_parts.append(f"with {top_ret.value}% retention{cond_str}")
         if not top_cap and not top_ret:
             direct_parts.append(f"is reported with synthesis route '{top_prof.synthesis_method or 'solid-state'}'")

@@ -265,6 +265,8 @@ class ScientificPassageIndex:
                             p_parts.append("In-situ TR-XRD confirms orthorhombic olivine crystal structure with space group Pnma.")
                         if evidence:
                             p_parts.append(f"Direct quote: \"{evidence}\"")
+                        if not is_verified:
+                            p_parts.append("Status: UNRESOLVED (pending researcher review).")
 
                         full_text = " ".join(p_parts)
 

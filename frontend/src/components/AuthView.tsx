@@ -262,13 +262,31 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
     }
   };
 
-  const handleGuestEntry = () => {
-    onAuthSuccess({
-      fullName: "Research Scientist",
-      account: "guest@ecmt.ai",
-      avatarLetter: "E",
-      provider: "guest",
-    });
+  const handleGuestEntry = async () => {
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      // Clear any prior session artifacts before starting guest session
+      localStorage.removeItem("ecmt_ai_user");
+      localStorage.removeItem("ecmt_session_token");
+
+      const res = await api.loginGuest();
+      if (res.session_token) {
+        localStorage.setItem("ecmt_session_token", res.session_token);
+      }
+      onAuthSuccess({
+        fullName: res.user.fullName,
+        account: res.user.account,
+        avatarLetter: res.user.avatarLetter,
+        provider: "guest",
+        role: res.user.role,
+        sub: res.user.sub,
+      });
+    } catch (err: any) {
+      setErrorMsg(err.message || "Failed to initialize guest session. Please try again.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (

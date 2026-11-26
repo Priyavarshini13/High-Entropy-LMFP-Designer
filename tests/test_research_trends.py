@@ -353,20 +353,29 @@ def test_data_protection_and_invariants_preserved():
     df = pd.read_csv(CSV_PATH)
     assert df.shape == (1215, 41)
 
-    # 2. Lab Experiments DB
+    # 2. Lab Experiments DB: schema and record integrity
     assert LAB_DB_PATH.exists()
     with sqlite3.connect(LAB_DB_PATH) as conn:
         cur = conn.cursor()
         tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
         assert "lab_experiments" in tables
+        cols = [r[1] for r in cur.execute("PRAGMA table_info(lab_experiments)").fetchall()]
+        for expected_col in ["experiment_id", "sample_id", "status", "generated_formula", "json_data"]:
+            assert expected_col in cols, f"Missing required column {expected_col} in lab_experiments schema"
         count = cur.execute("SELECT count(*) FROM lab_experiments").fetchone()[0]
-        assert count == 0
+        assert count >= 1, "Expected authentic lab experiment record preserved in lab_experiments.db"
+        exp_row = cur.execute("SELECT experiment_id, sample_id, status FROM lab_experiments WHERE experiment_id = 'EXP-9260F00A'").fetchone()
+        assert exp_row is not None, "Authentic experiment EXP-9260F00A must be preserved"
+        assert exp_row[1] == "HE-LMFP-EXP-01"
 
-    # 3. Literature Review DB
+    # 3. Literature Review DB: 37 total reviews preserved, Review #6 quarantined, Review #7 approved
     assert REVIEW_DB_PATH.exists()
     with sqlite3.connect(REVIEW_DB_PATH) as conn:
         cur = conn.cursor()
+        total_rev = cur.execute("SELECT count(*) FROM extraction_reviews").fetchone()[0]
+        assert total_rev == 37, f"Expected exactly 37 preserved reviews, got {total_rev}"
         r6_status = cur.execute("SELECT status FROM extraction_reviews WHERE id=6").fetchone()[0]
         assert r6_status == "pending"
         r7_status = cur.execute("SELECT status FROM extraction_reviews WHERE id=7").fetchone()[0]
         assert r7_status == "approved"
+        assert cur.execute("SELECT count(*) FROM extraction_reviews WHERE source_pdf='srep26686.pdf'").fetchone()[0] >= 1

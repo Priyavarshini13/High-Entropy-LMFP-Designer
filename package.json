@@ -1,0 +1,7 @@
+{
+  "name": "he-lmfp-designer",
+  "private": true,
+  "scripts": {
+    "build": "npm --prefix frontend install && npm --prefix frontend run build"
+  }
+}

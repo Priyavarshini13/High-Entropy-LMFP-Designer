@@ -1,5 +1,11 @@
 import React, { useState, useEffect } from "react";
-import { api, type Dopant, type ValidationResponse, type CandidateComposition } from "../api";
+import {
+  api,
+  type Dopant,
+  type ValidationResponse,
+  type CandidateComposition,
+  type SharedCandidateComposition,
+} from "../api";
 
 interface AllowedDopantInfo {
   symbol: string;
@@ -10,15 +16,23 @@ interface AllowedDopantInfo {
 
 interface MaterialsDesignerViewProps {
   onNavigate?: (section: string) => void;
+  initialCandidate?: SharedCandidateComposition | null;
+  onSimulateCandidate?: (candidate: SharedCandidateComposition) => void;
+  onPlanExperiment?: (candidate: SharedCandidateComposition) => void;
 }
 
-export const MaterialsDesignerView: React.FC<MaterialsDesignerViewProps> = ({ onNavigate }) => {
+export const MaterialsDesignerView: React.FC<MaterialsDesignerViewProps> = ({
+  onNavigate,
+  initialCandidate,
+  onSimulateCandidate,
+  onPlanExperiment,
+}) => {
   // Primary cation concentrations
-  const [mnFrac, setMnFrac] = useState<number>(0.65);
-  const [feFrac, setFeFrac] = useState<number>(0.26);
+  const [mnFrac, setMnFrac] = useState<number>(() => initialCandidate?.mn_ratio ?? 0.65);
+  const [feFrac, setFeFrac] = useState<number>(() => initialCandidate?.fe_ratio ?? 0.26);
 
   // Active dopants
-  const [dopants, setDopants] = useState<Dopant[]>([
+  const [dopants, setDopants] = useState<Dopant[]>(() => initialCandidate?.dopants ?? [
     { symbol: "Mg", fraction: 0.02, oxidation_state: 2 },
     { symbol: "Zn", fraction: 0.02, oxidation_state: 2 },
     { symbol: "Nb", fraction: 0.01, oxidation_state: 5 },
@@ -28,8 +42,19 @@ export const MaterialsDesignerView: React.FC<MaterialsDesignerViewProps> = ({ on
 
   // Advanced section toggle
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
-  const [carbonWt, setCarbonWt] = useState<number>(2.0);
-  const [cntWt, setCntWt] = useState<number>(0.0);
+  const [carbonWt, setCarbonWt] = useState<number>(() => initialCandidate?.carbon_wt ?? 2.0);
+  const [cntWt, setCntWt] = useState<number>(() => initialCandidate?.cnt_wt ?? 0.0);
+
+  // Listen to external candidate selection (from Projects or history)
+  useEffect(() => {
+    if (initialCandidate) {
+      if (typeof initialCandidate.mn_ratio === "number") setMnFrac(initialCandidate.mn_ratio);
+      if (typeof initialCandidate.fe_ratio === "number") setFeFrac(initialCandidate.fe_ratio);
+      if (Array.isArray(initialCandidate.dopants)) setDopants(initialCandidate.dopants);
+      if (typeof initialCandidate.carbon_wt === "number") setCarbonWt(initialCandidate.carbon_wt);
+      if (typeof initialCandidate.cnt_wt === "number") setCntWt(initialCandidate.cnt_wt);
+    }
+  }, [initialCandidate]);
 
   // Validation state
   const [validation, setValidation] = useState<ValidationResponse | null>(null);
@@ -378,26 +403,56 @@ export const MaterialsDesignerView: React.FC<MaterialsDesignerViewProps> = ({ on
 
               {/* Next Action Buttons */}
               <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                {onNavigate && (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      style={{ padding: "8px 14px", justifyContent: "center" }}
-                      onClick={() => onNavigate("Property Prediction")}
-                    >
-                      ⌁ Run Property Simulation (ML) ➔
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      style={{ padding: "8px 14px", justifyContent: "center" }}
-                      onClick={() => onNavigate("Experiment Management")}
-                    >
-                      ⌘ Plan Experiment in Lab ➔
-                    </button>
-                  </>
-                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ padding: "8px 14px", justifyContent: "center" }}
+                  onClick={() => {
+                    const payload: SharedCandidateComposition = {
+                      name: validation.formula.formula_string,
+                      formula_string: validation.formula.formula_string,
+                      mn_ratio: mnFrac,
+                      fe_ratio: feFrac,
+                      dopants: dopants,
+                      carbon_wt: carbonWt,
+                      cnt_wt: cntWt,
+                      validation: validation,
+                    };
+                    if (onSimulateCandidate) {
+                      onSimulateCandidate(payload);
+                    } else if (onNavigate) {
+                      onNavigate("Property Prediction");
+                    }
+                  }}
+                  title="Transfer formulated candidate to Property Prediction studio"
+                >
+                  ⌁ Run Property Simulation (ML) ➔
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: "8px 14px", justifyContent: "center" }}
+                  onClick={() => {
+                    const payload: SharedCandidateComposition = {
+                      name: validation.formula.formula_string,
+                      formula_string: validation.formula.formula_string,
+                      mn_ratio: mnFrac,
+                      fe_ratio: feFrac,
+                      dopants: dopants,
+                      carbon_wt: carbonWt,
+                      cnt_wt: cntWt,
+                      validation: validation,
+                    };
+                    if (onPlanExperiment) {
+                      onPlanExperiment(payload);
+                    } else if (onNavigate) {
+                      onNavigate("Experiment Management");
+                    }
+                  }}
+                  title="Transfer formulated candidate to Experiment Management lab form"
+                >
+                  ⌘ Plan Experiment in Lab ➔
+                </button>
               </div>
             </div>
           )}

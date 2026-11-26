@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import "./App.css";
-import { api } from "./api";
+import { api, type SharedCandidateComposition } from "./api";
 import { AuthView, type AuthUser } from "./components/AuthView";
 import { DashboardView } from "./components/DashboardView";
 import { ProjectsView } from "./components/ProjectsView";
 import { LiteratureIntelligenceView } from "./components/LiteratureIntelligenceView";
 import { CopilotChatView } from "./components/CopilotChatView";
+import { ResearchDiscoveryView } from "./components/ResearchDiscoveryView";
+import { DocumentationView } from "./components/DocumentationView";
 import { MaterialsDesignerView } from "./components/MaterialsDesignerView";
 import { PropertyPredictionView } from "./components/PropertyPredictionView";
 import { ExperimentManagementView } from "./components/ExperimentManagementView";
@@ -16,12 +18,15 @@ import {
   type ChatSession,
 } from "./utils/researchHistory";
 
-const hashToSectionId = (hash: string) => {
-  const clean = hash.replace(/^#\/?/, "").toLowerCase().replace(/[-_]/g, " ").trim();
+const routeToSectionId = (hash: string, pathname: string = "") => {
+  const raw = hash || pathname;
+  const clean = raw.replace(/^#\/?/, "").replace(/^\//, "").toLowerCase().replace(/[-_]/g, " ").trim();
   if (!clean || clean === "ecmt" || clean === "ecmt ai" || clean === "ecmt-ai" || clean === "q" || clean === "dashboard" || clean === "overview") return "ECMT AI";
   if (clean === "projects") return "Projects";
   if (clean.includes("lit")) return "Literature Intelligence";
-  if (clean.includes("copilot") || clean.includes("chat") || clean.includes("disc")) return "Research Copilot";
+  if (clean.includes("copilot") || clean.includes("chat")) return "Research Copilot";
+  if (clean.includes("disc") || clean.includes("frontier") || clean.includes("discovery")) return "Research Discovery";
+  if (clean.includes("doc")) return "Documentation";
   if (clean.includes("mat") || clean.includes("designer")) return "Materials Designer";
   if (clean.includes("pred")) return "Property Prediction";
   if (clean.includes("exp")) return "Experiment Management";
@@ -29,7 +34,7 @@ const hashToSectionId = (hash: string) => {
 };
 
 function App() {
-  const [active, setActive] = useState(() => hashToSectionId(window.location.hash));
+  const [active, setActive] = useState(() => routeToSectionId(window.location.hash, window.location.pathname));
   const [apiStatus, setApiStatus] = useState("Checking...");
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [modulesOpen, setModulesOpen] = useState(false);
@@ -53,6 +58,43 @@ function App() {
     return null;
   });
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+
+  // Shared Material Candidate Workflow State across modules
+  const [sharedCandidate, setSharedCandidate] = useState<SharedCandidateComposition | null>(() => {
+    const saved = sessionStorage.getItem("ecmt_shared_candidate");
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
+
+  const handleSetSharedCandidate = (candidate: SharedCandidateComposition | null) => {
+    setSharedCandidate(candidate);
+    if (candidate) {
+      sessionStorage.setItem("ecmt_shared_candidate", JSON.stringify(candidate));
+    } else {
+      sessionStorage.removeItem("ecmt_shared_candidate");
+    }
+  };
+
+  const handleSimulateCandidate = (candidate: SharedCandidateComposition) => {
+    handleSetSharedCandidate(candidate);
+    navigateTo("Property Prediction");
+  };
+
+  const handleInspectCandidate = (candidate: SharedCandidateComposition) => {
+    handleSetSharedCandidate(candidate);
+    navigateTo("Materials Designer");
+  };
+
+  const handlePlanExperiment = (candidate: SharedCandidateComposition) => {
+    handleSetSharedCandidate(candidate);
+    navigateTo("Experiment Management");
+  };
 
   // Listen to chat sessions storage updates
   useEffect(() => {
@@ -94,9 +136,41 @@ function App() {
     api.getHealth().catch(() => {});
   }, []);
 
+  // Validate active backend session on app load
+  useEffect(() => {
+    const token = localStorage.getItem("ecmt_session_token");
+    if (!token && authUser) {
+      handleSignOut();
+      return;
+    }
+    if (token && authUser) {
+      api.getCurrentUser()
+        .then((res) => {
+          if (res?.user) {
+            setAuthUser((prev) => (prev ? {
+              ...prev,
+              role: res.user.role,
+              fullName: res.user.fullName || prev.fullName,
+              account: res.user.account || prev.account,
+            } : null));
+          }
+        })
+        .catch((err) => {
+          // Only sign out if explicitly rejected with 401 Unauthorized
+          const msg = String(err?.message || "");
+          if (msg.includes("401") || msg.toLowerCase().includes("unauthorized") || msg.toLowerCase().includes("invalid session")) {
+            console.warn("Session expired or invalid, signing out:", err);
+            handleSignOut();
+          } else {
+            console.warn("Backend still waking up or network lag, preserving local session:", err);
+          }
+        });
+    }
+  }, []);
+
   useEffect(() => {
     const onHashChange = () => {
-      setActive(hashToSectionId(window.location.hash));
+      setActive(routeToSectionId(window.location.hash, window.location.pathname));
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -104,20 +178,30 @@ function App() {
 
   useEffect(() => {
     let mounted = true;
-    api
-      .getHealth()
-      .then((data) => {
-        if (mounted) {
-          setApiStatus(data.status === "healthy" ? "Connected" : "Degraded");
-        }
-      })
-      .catch(() => {
-        if (mounted) {
-          setApiStatus("Disconnected");
-        }
-      });
+    let pollTimer: any = null;
+
+    const checkHealth = () => {
+      api
+        .getHealth()
+        .then((data) => {
+          if (mounted) {
+            setApiStatus(data.status === "healthy" ? "Connected" : "Degraded");
+          }
+        })
+        .catch(() => {
+          if (mounted) {
+            setApiStatus("Waking backend...");
+            // Retry checking every 5 seconds while waking
+            pollTimer = setTimeout(checkHealth, 5000);
+          }
+        });
+    };
+
+    checkHealth();
+
     return () => {
       mounted = false;
+      if (pollTimer) clearTimeout(pollTimer);
     };
   }, []);
 
@@ -137,27 +221,59 @@ function App() {
           />
         );
       case "Projects":
-        return <ProjectsView onNavigate={(dest) => navigateTo(dest)} />;
+        return (
+          <ProjectsView
+            onNavigate={(dest) => navigateTo(dest)}
+            onSimulateCandidate={handleSimulateCandidate}
+            onInspectCandidate={handleInspectCandidate}
+          />
+        );
       case "Literature Intelligence":
       case "Literature AI":
       case "Literature":
-        return <LiteratureIntelligenceView />;
+        return <LiteratureIntelligenceView currentUser={authUser} onNavigate={(dest) => navigateTo(dest)} />;
       case "Research Copilot":
       case "Copilot":
+        return <CopilotChatView onNavigate={(dest) => navigateTo(dest)} />;
       case "Research Discovery":
       case "Discovery":
-        return <CopilotChatView onNavigate={(dest) => navigateTo(dest)} />;
+      case "Discovery Frontiers":
+        return <ResearchDiscoveryView onNavigate={(dest) => navigateTo(dest)} />;
+      case "Documentation":
+      case "Docs":
+      case "Platform Documentation":
+        return <DocumentationView />;
       case "Materials Designer":
       case "Material Design":
       case "Chemistry Validation":
-        return <MaterialsDesignerView onNavigate={(dest) => navigateTo(dest)} />;
+        return (
+          <MaterialsDesignerView
+            onNavigate={(dest) => navigateTo(dest)}
+            initialCandidate={sharedCandidate}
+            onSimulateCandidate={handleSimulateCandidate}
+            onPlanExperiment={handlePlanExperiment}
+          />
+        );
       case "Property Prediction":
       case "ML Predictions":
-        return <PropertyPredictionView onNavigate={(dest) => navigateTo(dest)} />;
+        return (
+          <PropertyPredictionView
+            onNavigate={(dest) => navigateTo(dest)}
+            initialCandidate={sharedCandidate}
+            onClearCandidate={() => handleSetSharedCandidate(null)}
+          />
+        );
       case "Experiment Management":
       case "Experiment Lab":
       case "Experiments":
-        return <ExperimentManagementView onNavigate={(dest) => navigateTo(dest)} />;
+        return (
+          <ExperimentManagementView
+            currentUser={authUser}
+            onNavigate={(dest) => navigateTo(dest)}
+            initialCandidate={sharedCandidate}
+            onClearCandidate={() => handleSetSharedCandidate(null)}
+          />
+        );
       default:
         return <DashboardView onNavigate={(dest) => navigateTo(dest)} resetTrigger={resetTrigger} />;
     }
@@ -270,12 +386,39 @@ function App() {
               </button>
               <button
                 type="button"
+                className={`nav-item ${active === "Research Copilot" ? "active" : ""}`}
+                style={{ fontSize: "12.5px", padding: "6px 10px" }}
+                onClick={() => navigateTo("Research Copilot")}
+              >
+                <span>💬</span>
+                <span>Research Copilot</span>
+              </button>
+              <button
+                type="button"
                 className={`nav-item ${active === "Experiment Management" ? "active" : ""}`}
                 style={{ fontSize: "12.5px", padding: "6px 10px" }}
                 onClick={() => navigateTo("Experiment Management")}
               >
                 <span>⌘</span>
                 <span>Experiments</span>
+              </button>
+              <button
+                type="button"
+                className={`nav-item ${active === "Research Discovery" ? "active" : ""}`}
+                style={{ fontSize: "12.5px", padding: "6px 10px" }}
+                onClick={() => navigateTo("Research Discovery")}
+              >
+                <span>🧭</span>
+                <span>Research Discovery</span>
+              </button>
+              <button
+                type="button"
+                className={`nav-item ${active === "Documentation" ? "active" : ""}`}
+                style={{ fontSize: "12.5px", padding: "6px 10px" }}
+                onClick={() => navigateTo("Documentation")}
+              >
+                <span>📖</span>
+                <span>Documentation</span>
               </button>
             </div>
           )}
@@ -507,6 +650,12 @@ function App() {
 
       {/* Main Content Area */}
       <main className="main-content">
+        {apiStatus === "Waking backend..." && (
+          <div style={{ background: "#fffbeb", borderBottom: "1px solid #fde68a", color: "#92400e", padding: "6px 16px", fontSize: "12px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", zIndex: 10 }}>
+            <span className="spinner" style={{ width: "11px", height: "11px", borderWidth: "2px", borderColor: "#d97706", borderTopColor: "transparent" }}></span>
+            <span>Cloud backend is waking from sleep (takes ~50s on Render Free Tier). Real-time services will resume automatically...</span>
+          </div>
+        )}
         {/* Only show topbar when inside a deep module, keeping ECMT AI completely clean */}
         {!isECMTActive && (
           <header className="topbar">
@@ -524,6 +673,41 @@ function App() {
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              {sharedCandidate && (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    background: "#ecfdf5",
+                    border: "1px solid #a7f3d0",
+                    color: "#065f46",
+                    padding: "3px 10px",
+                    borderRadius: "9999px",
+                    fontSize: "12px",
+                  }}
+                  title="Active Candidate being transferred across modules"
+                >
+                  <span style={{ fontSize: "11px" }}>🧪</span>
+                  <span style={{ fontWeight: 600 }}>{sharedCandidate.formula_string || sharedCandidate.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleSetSharedCandidate(null)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      cursor: "pointer",
+                      color: "#065f46",
+                      fontWeight: 700,
+                      padding: "0 2px",
+                      marginLeft: "4px",
+                    }}
+                    title="Clear active candidate"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={() => navigateTo("ECMT AI")}

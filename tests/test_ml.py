@@ -87,13 +87,17 @@ def test_paper_level_leakage_prevention():
         assert len(intersection) == 0, f"Fold {fold} has paper leakage: {intersection}"
 
 
-def test_model_training():
-    """5. Test full training execution and metadata file creation."""
-    meta = train_all_models(DATASET_PATH)
+def test_model_training(tmp_path):
+    """5. Test full training execution and metadata file creation without modifying production artifacts."""
+    temp_artifacts_dir = str(tmp_path / "artifacts")
+    meta = train_all_models(DATASET_PATH, artifacts_dir=temp_artifacts_dir)
     assert "targets" in meta
     assert meta["targets"]["0_1C_capacity"]["status"] == "trained"
     assert meta["targets"]["capacity_retention"]["status"] == "trained"
-    assert os.path.exists(os.path.join(ARTIFACTS_DIR, "ml_metadata.json"))
+    assert os.path.exists(os.path.join(temp_artifacts_dir, "ml_metadata.json"))
+    for key in meta["targets"].keys():
+        if meta["targets"][key]["status"] == "trained":
+            assert os.path.exists(os.path.join(temp_artifacts_dir, f"model_{key}.joblib"))
 
 
 def test_prediction_output_structure():

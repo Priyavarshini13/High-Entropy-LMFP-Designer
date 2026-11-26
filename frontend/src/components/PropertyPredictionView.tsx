@@ -1,25 +1,43 @@
 import React, { useState, useEffect } from "react";
-import { api, type PredictionResult, type Dopant } from "../api";
+import { api, type PredictionResult, type Dopant, type SharedCandidateComposition } from "../api";
 
 interface PropertyPredictionViewProps {
   onNavigate?: (section: string) => void;
+  initialCandidate?: SharedCandidateComposition | null;
+  onClearCandidate?: () => void;
 }
 
-export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({ onNavigate }) => {
-  // Candidate inputs
-  const [mnRatio, setMnRatio] = useState<number>(0.65);
-  const [feRatio, setFeRatio] = useState<number>(0.26);
-  const [carbonWt, setCarbonWt] = useState<number>(2.0);
-  const [calcTemp, setCalcTemp] = useState<number>(650);
-  const [calcTime, setCalcTime] = useState<number>(6.0);
+export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({
+  onNavigate,
+  initialCandidate,
+  onClearCandidate,
+}) => {
+  // Candidate inputs (initialized from initialCandidate if present)
+  const [mnRatio, setMnRatio] = useState<number>(() => initialCandidate?.mn_ratio ?? 0.65);
+  const [feRatio, setFeRatio] = useState<number>(() => initialCandidate?.fe_ratio ?? 0.26);
+  const [carbonWt, setCarbonWt] = useState<number>(() => initialCandidate?.carbon_wt ?? 2.0);
+  const [calcTemp, setCalcTemp] = useState<number>(() => initialCandidate?.calc_temp ?? 650);
+  const [calcTime, setCalcTime] = useState<number>(() => initialCandidate?.calc_time ?? 6.0);
 
-  const [dopants, setDopants] = useState<Dopant[]>([
+  const [dopants, setDopants] = useState<Dopant[]>(() => initialCandidate?.dopants ?? [
     { symbol: "Mg", fraction: 0.02, oxidation_state: 2 },
     { symbol: "Ti", fraction: 0.02, oxidation_state: 4 },
     { symbol: "Zn", fraction: 0.02, oxidation_state: 2 },
     { symbol: "Nb", fraction: 0.01, oxidation_state: 5 },
     { symbol: "Cu", fraction: 0.02, oxidation_state: 2 },
   ]);
+
+  // Synchronize when initialCandidate updates externally
+  useEffect(() => {
+    if (initialCandidate) {
+      if (typeof initialCandidate.mn_ratio === "number") setMnRatio(initialCandidate.mn_ratio);
+      if (typeof initialCandidate.fe_ratio === "number") setFeRatio(initialCandidate.fe_ratio);
+      if (Array.isArray(initialCandidate.dopants)) setDopants(initialCandidate.dopants);
+      if (typeof initialCandidate.carbon_wt === "number") setCarbonWt(initialCandidate.carbon_wt);
+      if (typeof initialCandidate.calc_temp === "number") setCalcTemp(initialCandidate.calc_temp);
+      if (typeof initialCandidate.calc_time === "number") setCalcTime(initialCandidate.calc_time);
+    }
+  }, [initialCandidate]);
 
   const [prediction, setPrediction] = useState<PredictionResult | null>(null);
   const [predicting, setPredicting] = useState<boolean>(false);
@@ -104,6 +122,33 @@ export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({ 
       {error && (
         <div className="error-banner" style={{ marginBottom: "16px" }}>
           <strong>Simulation Service Notice:</strong> {error}
+        </div>
+      )}
+
+      {initialCandidate && (
+        <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "10px 16px", marginBottom: "16px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <span style={{ fontSize: "16px" }}>⚗</span>
+            <div>
+              <strong style={{ fontSize: "13px", color: "#1e40af" }}>
+                Active Candidate: {initialCandidate.formula_string || initialCandidate.name}
+              </strong>
+              <span style={{ fontSize: "12px", color: "#3b82f6", display: "block" }}>
+                Loaded from Materials Designer with custom cation ratios &amp; dopants
+              </span>
+            </div>
+          </div>
+          {onClearCandidate && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onClearCandidate}
+              style={{ fontSize: "11px", padding: "4px 10px", borderRadius: "9999px" }}
+              title="Reset back to standard preset composition"
+            >
+              Reset to Default
+            </button>
+          )}
         </div>
       )}
 

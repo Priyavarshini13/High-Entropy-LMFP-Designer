@@ -43,5 +43,6 @@ scratch/
 cloudflared.exe
 .edge_temp/
 data/backups/
+data/uploads/
 data/supabase_inspection_report.json
 frontend/node_modules/

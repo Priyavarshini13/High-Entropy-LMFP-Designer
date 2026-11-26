@@ -4,15 +4,42 @@ Verifies the complete 7-step user discovery workflow across Trends, Gaps, Hypoth
 """
 import os
 import sqlite3
+import time
+import jwt
 import pytest
 from fastapi.testclient import TestClient
-from backend.main import app
+from backend.main import app, JWT_SECRET
 
 @pytest.fixture
 def client():
     return TestClient(app)
 
-def test_discovery_workspace_e2e_full_workflow(client):
+@pytest.fixture
+def auth_headers():
+    token = jwt.encode(
+        {
+            "sub": "discovery_researcher",
+            "email": "dr.discovery@ecmt.ai",
+            "role": "researcher",
+            "iat": int(time.time()),
+            "exp": int(time.time()) + 86400,
+        },
+        JWT_SECRET,
+        algorithm="HS256",
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+@pytest.fixture(autouse=True)
+def isolate_lab_db(tmp_path, monkeypatch):
+    """Isolate lab experiments DB for discovery E2E tests so production DB is never modified."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    test_db = str(tmp_path / "test_discovery_lab.db")
+    monkeypatch.setenv("LAB_EXPERIMENTS_DB_PATH", test_db)
+    from experiments.storage import init_db
+    init_db(test_db)
+    yield test_db
+
+def test_discovery_workspace_e2e_full_workflow(client, auth_headers):
     """
     Complete end-to-end user workflow:
     1. Select an LMFP research topic (e.g. 'spray-drying' or 'high-mn').
@@ -159,14 +186,14 @@ def test_discovery_workspace_e2e_full_workflow(client):
 
     exp_id = None
     try:
-        create_res = client.post("/api/experiments", json=exp_payload)
+        create_res = client.post("/api/experiments", json=exp_payload, headers=auth_headers)
         assert create_res.status_code == 200, f"Experiment transfer failed: {create_res.status_code}"
         create_data = create_res.json()
         exp_id = create_data["experiment_id"]
         assert exp_id.startswith("EXP-")
 
         # Fetch and verify experiment in DB
-        fetch_res = client.get(f"/api/experiments/{exp_id}")
+        fetch_res = client.get(f"/api/experiments/{exp_id}", headers=auth_headers)
         assert fetch_res.status_code == 200
         exp_record = fetch_res.json()
         assert exp_record["experiment_id"] == exp_id
@@ -175,9 +202,9 @@ def test_discovery_workspace_e2e_full_workflow(client):
         assert "PROPOSED_UNPERFORMED" in exp_record["notes"]
     finally:
         # -------------------------------------------------------------------------
-        # CLEANUP: Delete the test experiment so data/lab_experiments.db remains at 0 records
+        # CLEANUP: Delete the test experiment so isolated lab DB remains at 0 records
         # -------------------------------------------------------------------------
-        db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "lab_experiments.db")
+        db_path = os.environ.get("LAB_EXPERIMENTS_DB_PATH") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "lab_experiments.db")
         conn = sqlite3.connect(db_path)
         cur = conn.cursor()
         if exp_id:

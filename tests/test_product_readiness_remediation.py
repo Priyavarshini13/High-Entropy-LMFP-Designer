@@ -12,18 +12,51 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.main import app, CSV_PATH
+import atexit
+import tempfile
+import time
+import jwt
+from backend.main import app, CSV_PATH, JWT_SECRET
 from copilot.index import ScientificPassageIndex, reload_passage_index, get_passage_index
 from copilot.engine import reload_copilot_index, get_research_copilot
 from literature.review_store import DB_PATH as REVIEW_DB_PATH
+from experiments.storage import init_db
 
 client = TestClient(app)
-LAB_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "lab_experiments.db")
+PROD_LAB_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "lab_experiments.db")
+
+# Isolated temporary test database ensuring zero modifications or deletions to production data/lab_experiments.db
+_test_temp_dir = tempfile.TemporaryDirectory()
+ISOLATED_TEST_DB_PATH = os.path.join(_test_temp_dir.name, "isolated_test_lab_experiments.db")
+atexit.register(_test_temp_dir.cleanup)
+
+
+@pytest.fixture(autouse=True)
+def isolate_test_lab_db(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("LAB_EXPERIMENTS_DB_PATH", ISOLATED_TEST_DB_PATH)
+    init_db(ISOLATED_TEST_DB_PATH)
+    yield
+
+# Authenticated researcher token for authorized experiment management endpoints
+RESEARCHER_TOKEN = jwt.encode(
+    {
+        "sub": "test_researcher_01",
+        "email": "dr.verification@ecmt.ai",
+        "role": "researcher",
+        "iat": int(time.time()),
+        "exp": int(time.time()) + 86400,
+    },
+    JWT_SECRET,
+    algorithm="HS256",
+)
+AUTH_HEADERS = {"Authorization": f"Bearer {RESEARCHER_TOKEN}"}
 
 
 def cleanup_lab_db():
-    if os.path.exists(LAB_DB_PATH):
-        with sqlite3.connect(LAB_DB_PATH) as conn:
+    """Clean ONLY the isolated test database. Production data/lab_experiments.db is never touched."""
+    if os.path.exists(ISOLATED_TEST_DB_PATH):
+        with sqlite3.connect(ISOLATED_TEST_DB_PATH) as conn:
             conn.execute("DELETE FROM lab_experiments")
             conn.commit()
 
@@ -53,12 +86,12 @@ def test_priority1_compare_unperformed_experiment_returns_null_measurements():
             },
             "electrochemical_data": None,
         }
-        res_create = client.post("/api/experiments", json=payload)
+        res_create = client.post("/api/experiments", json=payload, headers=AUTH_HEADERS)
         assert res_create.status_code == 200, res_create.text
         exp_id = res_create.json()["experiment_id"]
 
         # Call compare endpoint
-        res_comp = client.post(f"/api/experiments/compare?experiment_id={exp_id}")
+        res_comp = client.post(f"/api/experiments/compare?experiment_id={exp_id}", headers=AUTH_HEADERS)
         assert res_comp.status_code == 200, res_comp.text
         data = res_comp.json()
 
@@ -104,11 +137,11 @@ def test_priority1_compare_performed_experiment_returns_real_measurements():
                 "impurity_phases": "Phase pure olivine Pnma",
             },
         }
-        res_create = client.post("/api/experiments", json=payload)
+        res_create = client.post("/api/experiments", json=payload, headers=AUTH_HEADERS)
         assert res_create.status_code == 200, res_create.text
         exp_id = res_create.json()["experiment_id"]
 
-        res_comp = client.post(f"/api/experiments/compare?experiment_id={exp_id}")
+        res_comp = client.post(f"/api/experiments/compare?experiment_id={exp_id}", headers=AUTH_HEADERS)
         assert res_comp.status_code == 200, res_comp.text
         data = res_comp.json()
 
@@ -307,12 +340,12 @@ def test_priority4_create_undoped_experiment():
             "carbon_wt_pct": 2.0,
             "status": "SYNTHESIS_PLANNED",
         }
-        res = client.post("/api/experiments", json=payload)
+        res = client.post("/api/experiments", json=payload, headers=AUTH_HEADERS)
         assert res.status_code == 200, res.text
         exp_id = res.json()["experiment_id"]
 
         # Fetch saved experiment
-        res_get = client.get(f"/api/experiments/{exp_id}")
+        res_get = client.get(f"/api/experiments/{exp_id}", headers=AUTH_HEADERS)
         assert res_get.status_code == 200, res_get.text
         saved = res_get.json()
 
@@ -341,11 +374,11 @@ def test_priority4_create_custom_dopants_experiment():
             "carbon_wt_pct": 2.5,
             "status": "SYNTHESIS_PLANNED",
         }
-        res = client.post("/api/experiments", json=payload)
+        res = client.post("/api/experiments", json=payload, headers=AUTH_HEADERS)
         assert res.status_code == 200, res.text
         exp_id = res.json()["experiment_id"]
 
-        res_get = client.get(f"/api/experiments/{exp_id}")
+        res_get = client.get(f"/api/experiments/{exp_id}", headers=AUTH_HEADERS)
         assert res_get.status_code == 200, res_get.text
         saved = res_get.json()
 
@@ -374,7 +407,7 @@ def test_priority4_reject_invalid_m2_stoichiometry():
             "carbon_wt_pct": 2.0,
             "status": "SYNTHESIS_PLANNED",
         }
-        res = client.post("/api/experiments", json=payload)
+        res = client.post("/api/experiments", json=payload, headers=AUTH_HEADERS)
         assert res.status_code == 400, f"Expected 400 status, got {res.status_code}"
         assert "M2 occupancy invalid" in res.json()["detail"]
     finally:
@@ -382,9 +415,18 @@ def test_priority4_reject_invalid_m2_stoichiometry():
 
 
 def test_lab_db_clean_invariants():
-    """Final invariant test: verify data/lab_experiments.db contains strictly 0 records."""
+    """Verify that tests executed against isolated test DB and production data/lab_experiments.db was never touched."""
     cleanup_lab_db()
-    if os.path.exists(LAB_DB_PATH):
-        with sqlite3.connect(LAB_DB_PATH) as conn:
-            cnt = conn.execute("SELECT COUNT(*) FROM lab_experiments").fetchone()[0]
-            assert cnt == 0, f"lab_experiments.db must be 0, found {cnt}"
+    # 1. Verify isolated test DB is clean (0 records)
+    with sqlite3.connect(ISOLATED_TEST_DB_PATH) as conn:
+        cnt_test = conn.execute("SELECT COUNT(*) FROM lab_experiments").fetchone()[0]
+        assert cnt_test == 0, f"Isolated test DB must be clean (0 records), found {cnt_test}"
+
+    # 2. Verify authentic production DB remains strictly preserved with EXP-9260F00A
+    assert os.path.exists(PROD_LAB_DB_PATH), "Production lab_experiments.db must exist"
+    with sqlite3.connect(PROD_LAB_DB_PATH) as conn:
+        rows = conn.execute("SELECT experiment_id, sample_id, status FROM lab_experiments").fetchall()
+        assert len(rows) == 1, f"Production lab_experiments.db must contain exactly 1 authentic record, found {len(rows)}"
+        assert rows[0][0] == "EXP-9260F00A", f"Production experiment ID mismatch: {rows[0][0]}"
+        assert rows[0][1] == "HE-LMFP-EXP-01", f"Production sample ID mismatch: {rows[0][1]}"
+        assert rows[0][2] == "ELECTROCHEMICAL_TESTED", f"Production status mismatch: {rows[0][2]}"

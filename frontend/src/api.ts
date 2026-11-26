@@ -4,8 +4,12 @@
  */
 
 const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL !== undefined
-    ? import.meta.env.VITE_API_BASE_URL
+  import.meta.env.VITE_API_BASE_URL && import.meta.env.VITE_API_BASE_URL.trim() !== ""
+    ? import.meta.env.VITE_API_BASE_URL.trim()
+    : typeof window !== "undefined" &&
+      window.location.hostname.includes("onrender.com") &&
+      !window.location.hostname.includes("ecmt-ai-backend")
+    ? "https://ecmt-ai-backend.onrender.com"
     : typeof window !== "undefined" &&
       window.location.hostname !== "localhost" &&
       window.location.hostname !== "127.0.0.1"
@@ -121,6 +125,19 @@ export interface CandidateComposition {
   m2_occupancy: number;
   li_vacancy_delta: number;
   calculated_capacity: number;
+}
+
+export interface SharedCandidateComposition {
+  name?: string;
+  formula_string: string;
+  mn_ratio: number;
+  fe_ratio: number;
+  dopants: Dopant[];
+  carbon_wt?: number;
+  cnt_wt?: number;
+  calc_temp?: number;
+  calc_time?: number;
+  validation?: ValidationResponse;
 }
 
 // ---------------------------------------------------------------------------
@@ -753,6 +770,16 @@ export const api = {
       }
     ),
 
+  getLlmStatus: () =>
+    request<{
+      active_provider: string;
+      configured_setting: string;
+      gemini: { configured: boolean; model: string; status: string };
+      ollama: { configured: boolean; host: string; model: string; status: string };
+      fallback_available: boolean;
+      fallback_engine: string;
+    }>("/api/copilot/llm-status"),
+
   chatCopilot: (
     message: string,
     currentComposition?: any,
@@ -1037,5 +1064,23 @@ export const api = {
     }>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  loginGuest: () =>
+    request<{
+      status: string;
+      session_token: string;
+      user: {
+        sub: string;
+        email: string;
+        fullName: string;
+        account: string;
+        role: "public_user";
+        avatarLetter: string;
+        picture?: string;
+        provider: "guest";
+      };
+    }>("/api/auth/guest", {
+      method: "POST",
     }),
 };

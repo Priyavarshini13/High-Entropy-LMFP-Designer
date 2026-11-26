@@ -17,7 +17,13 @@ from copilot.grounding import (
     synthesize_deterministic_scientific_answer,
 )
 from copilot.intent_classifier import ScientificIntentClassifier
-from copilot.llm_client import call_qwen_model, check_ollama_status, strip_internal_reasoning
+from copilot.llm_client import (
+    call_qwen_model,
+    check_ollama_status,
+    strip_internal_reasoning,
+    dispatch_llm_generation,
+    get_llm_status,
+)
 from copilot.models import (
     ConversationContextState,
     CopilotResponseData,
@@ -186,13 +192,12 @@ class LMFPResearchCopilot:
                     history_lines.append(f"{r_role}: {r_txt[:250]}")
             conversation_context_block = "\n".join(history_lines) + "\n\n"
 
-        # Step 9: Attempt Qwen3-4B generation if Ollama is available and not forced deterministic
-        engine_mode = os.environ.get("COPILOT_ENGINE_MODE", "deterministic").lower()
-        ollama_online = False if (force_deterministic or engine_mode == "deterministic") else check_ollama_status(timeout_s=1.0)
+        # Step 9: Configurable LLM Generation (Gemini API or Ollama Qwen3-4B) with RAG Fallback
+        engine_mode = os.environ.get("COPILOT_ENGINE_MODE", "auto").lower()
         llm_response = None
         inference_source = "deterministic_literature_rag"
 
-        if ollama_online:
+        if not (force_deterministic or engine_mode == "deterministic"):
             try:
                 system_prompt = build_scientific_system_prompt()
                 profiles_block = self.organizer.format_profiles_for_prompt(sample_profiles)
@@ -209,12 +214,16 @@ class LMFPResearchCopilot:
                     f"Be concise, scientifically rigorous, and direct.\n"
                     f"Provide an evidence-grounded response adhering strictly to the scientific rules above:"
                 )
-                llm_response = call_qwen_model(prompt=prompt, system_prompt=system_prompt, timeout_s=90.0)
-                if llm_response:
-                    inference_source = "qwen3:4b_grounded"
+                llm_response, inference_source = dispatch_llm_generation(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    timeout_s=60.0,
+                    force_deterministic=force_deterministic,
+                )
             except Exception as exc:
                 print(f"[Copilot Engine] LLM generation error: {exc}")
                 llm_response = None
+                inference_source = "deterministic_literature_rag"
 
         # Step 10: Dynamic Scientific Synthesis Engine
         comp_table = build_comparison_table_from_matches(matches)
