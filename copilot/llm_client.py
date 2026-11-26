@@ -347,3 +347,105 @@ def dispatch_llm_generation(
     # 3. Fallback to deterministic synthesis
     return None, "deterministic_literature_rag"
 
+
+def call_gemini_vision_model(
+    prompt: str,
+    image_bytes: bytes,
+    mime_type: str = "image/png",
+    system_prompt: Optional[str] = None,
+    timeout_s: float = 45.0,
+    model_name: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Send multimodal prompt with inline image bytes to Google Gemini API (gemini-2.0-flash).
+    Analyzes XRD diffractograms, SEM/TEM micrographs, electrochemical curves, and tables.
+    """
+    key = api_key or GEMINI_API_KEY
+    if not key:
+        return None
+
+    import base64
+    b64_img = base64.b64encode(image_bytes).decode("utf-8")
+    model = model_name or GEMINI_MODEL
+    url = f"{GEMINI_BASE_URL}/{model}:generateContent?key={key}"
+
+    payload: Dict[str, Any] = {
+        "contents": [
+            {
+                "parts": [
+                    {
+                        "inline_data": {
+                            "mime_type": mime_type,
+                            "data": b64_img,
+                        }
+                    },
+                    {"text": prompt},
+                ]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.1,
+            "topP": 0.9,
+            "maxOutputTokens": 1024,
+        },
+    }
+    if system_prompt:
+        payload["systemInstruction"] = {
+            "parts": [{"text": system_prompt}]
+        }
+
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json", "User-Agent": "HE-LMFP-Copilot/2.0"},
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            candidates = body.get("candidates", [])
+            if candidates:
+                parts = candidates[0].get("content", {}).get("parts", [])
+                if parts:
+                    raw_text = parts[0].get("text", "")
+                    return strip_thinking_tokens(raw_text)
+            return None
+    except Exception as exc:
+        print(f"[Copilot LLM Client] Gemini Vision API request failed: {exc}")
+        return None
+
+
+def dispatch_image_analysis(
+    query: str,
+    image_bytes: bytes,
+    image_name: str,
+    mime_type: str = "image/png",
+    timeout_s: float = 45.0,
+) -> Tuple[Optional[str], str]:
+    """
+    Dispatch image query to Gemini Vision if configured, or return deterministic metadata fallback.
+    Returns:
+        (analysis_text, inference_source_label)
+    """
+    if GEMINI_API_KEY:
+        sys_prompt = (
+            "You are an expert battery characterization scientist and crystallographer analyzing an image for High-Entropy LMFP "
+            "cathode research. Provide a precise, objective, evidence-based description of what is visible in the graph, "
+            "micrograph, XRD pattern, or table. State visible axes, peaks, trends, values, and morphological features."
+        )
+        vision_res = call_gemini_vision_model(
+            prompt=query,
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            system_prompt=sys_prompt,
+            timeout_s=timeout_s,
+        )
+        if vision_res:
+            return vision_res, f"hosted_gemini_vision:{GEMINI_MODEL}"
+
+    # Deterministic fallback when Gemini API key is not configured
+    return None, "deterministic_image_inspection"
+
+

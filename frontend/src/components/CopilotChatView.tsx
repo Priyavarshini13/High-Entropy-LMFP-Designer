@@ -1,16 +1,20 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   api,
   type CopilotResponse,
   type ResearchGapItem,
   type ScientificConflictItem,
   type ScientificHypothesisItem,
+  type UploadedCopilotDoc,
 } from "../api";
+import { copyToClipboard, formatAnswerForClipboard } from "../utils/clipboard";
 
 interface Message {
+  id?: string;
   sender: "user" | "copilot";
   text: string;
   direct_answer?: string;
+  explanation?: string;
   comparison_table?: Array<{
     paper_id: string;
     sample: string;
@@ -27,6 +31,13 @@ interface Message {
     sample_label?: string;
     evidence_quote: string;
   }>;
+  conflicts_and_limitations?: string;
+  inference_source?: string;
+  attached_doc_id?: string;
+  attached_doc_name?: string;
+  attached_doc_type?: string;
+  attached_image_url?: string;
+  attached_image_name?: string;
   timestamp: string;
 }
 
@@ -37,16 +48,38 @@ interface CopilotChatViewProps {
 export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) => {
   const [activeTab, setActiveTab] = useState<"chat" | "discovery">("chat");
 
-  // Chat State
+  // Chat Session ID for document persistence
+  const [sessionId] = useState<string>(
+    () => `copilot-session-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`
+  );
+
+  // Chat Messages State
   const [messages, setMessages] = useState<Message[]>([
     {
       sender: "copilot",
-      text: "How can I assist your LMFP research today? Ask about dopant effects, high-rate kinetics, phase stability, or literature benchmarks.",
+      text: "How can I assist your LMFP research today? Upload a research paper (PDF, DOCX, TXT) or characterization image (PNG, JPG, WEBP), or ask about dopant effects, high-rate kinetics, phase stability, and literature benchmarks.",
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     },
   ]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+
+  // Attachment & Upload State
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadedDoc, setUploadedDoc] = useState<UploadedCopilotDoc | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const chatBottomRef = useRef<HTMLDivElement>(null);
+
+  // Auto-scroll on new messages
+  useEffect(() => {
+    chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
 
   const quickPrompts = [
     "How does Mg doping influence rate capability at 5C?",
@@ -87,18 +120,150 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
     }
   }, [activeTab]);
 
+  // File Selection and Upload Handler
+  const handleProcessFile = async (file: File) => {
+    setUploadError(null);
+
+    // 1. Validate file size (25MB limit)
+    const MAX_SIZE = 25 * 1024 * 1024;
+    if (file.size > MAX_SIZE) {
+      setUploadError(`File exceeds 25 MB limit (${(file.size / (1024 * 1024)).toFixed(1)} MB). Please select a file under 25 MB.`);
+      return;
+    }
+
+    // 2. Validate format
+    const allowed = [".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".webp"];
+    const ext = "." + file.name.split(".").pop()?.toLowerCase();
+    if (!allowed.includes(ext)) {
+      setUploadError(`Unsupported format (${ext}). Supported formats: PDF, DOCX, TXT research papers and PNG, JPG, WEBP images.`);
+      return;
+    }
+
+    setSelectedFile(file);
+
+    // Handle image preview
+    const isImg = file.type.startsWith("image/") || [".png", ".jpg", ".jpeg", ".webp"].includes(ext);
+    if (isImg) {
+      const objectUrl = URL.createObjectURL(file);
+      setPreviewUrl(objectUrl);
+    } else {
+      setPreviewUrl(null);
+    }
+
+    // 3. Perform upload & extraction
+    setUploading(true);
+    try {
+      const doc = await api.uploadCopilotDocument(file, sessionId);
+      setUploadedDoc(doc);
+      setUploadError(null);
+    } catch (err: any) {
+      console.error("Document upload error:", err);
+      setUploadError(err.message || "Failed to parse document. Please check the file and try again.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      handleProcessFile(file);
+    }
+  };
+
+  const handleRemoveAttachment = () => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+    }
+    setSelectedFile(null);
+    setUploadedDoc(null);
+    setPreviewUrl(null);
+    setUploadError(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const files = e.dataTransfer.files;
+    if (files && files.length > 0) {
+      handleProcessFile(files[0]);
+    }
+  };
+
+  // Copy Question Action
+  const handleCopyQuestion = async (text: string, msgKey: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopiedId(msgKey);
+      setTimeout(() => setCopiedId(null), 2000);
+    }
+  };
+
+  // Copy Answer Action
+  const handleCopyAnswer = async (msg: Message, msgKey: string) => {
+    const formatted = formatAnswerForClipboard({
+      text: msg.text,
+      direct_answer: msg.direct_answer,
+      explanation: msg.explanation,
+      comparison_table: msg.comparison_table,
+      citations: msg.citations,
+      conflicts_and_limitations: msg.conflicts_and_limitations,
+      inference_source: msg.inference_source,
+      attached_doc_name: msg.attached_doc_name,
+      attached_image_name: msg.attached_image_name,
+    });
+    const ok = await copyToClipboard(formatted);
+    if (ok) {
+      setCopiedId(msgKey);
+      setTimeout(() => setCopiedId(null), 2000);
+    }
+  };
+
   const handleSendMessage = async (textToSend?: string) => {
-    const query = textToSend || input;
-    if (!query.trim() || loading) return;
+    const query = (textToSend || input).trim();
+    if ((!query && !uploadedDoc) || loading || uploading) return;
+
+    let actualQuery = query;
+    if (!actualQuery && uploadedDoc) {
+      if (uploadedDoc.doc_type === "paper") {
+        actualQuery = `Summarize ${uploadedDoc.filename} and extract reported capacity, dopants, and cycling performance.`;
+      } else {
+        actualQuery = `Analyze this characterization image (${uploadedDoc.filename}) and describe its key features and phases.`;
+      }
+    }
+
+    const currentDoc = uploadedDoc;
+    const currentPreview = previewUrl;
 
     const userMsg: Message = {
       sender: "user",
-      text: query,
+      text: actualQuery,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      attached_doc_id: currentDoc?.doc_id,
+      attached_doc_name: currentDoc?.filename,
+      attached_doc_type: currentDoc?.file_type,
+      attached_image_url: currentDoc?.image_url || (currentPreview ? currentPreview : undefined),
     };
 
     setMessages((prev) => [...prev, userMsg]);
     if (!textToSend) setInput("");
+
+    // Clear active attachment widget state (backend retains document in session)
+    setSelectedFile(null);
+    setUploadedDoc(null);
+    setPreviewUrl(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
     setLoading(true);
 
     try {
@@ -107,13 +272,28 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
         text: m.text,
       }));
 
-      const res: CopilotResponse = await api.chatCopilot(query, undefined, historyPayload);
+      const res: CopilotResponse = await api.chatCopilot(
+        actualQuery,
+        undefined,
+        historyPayload,
+        currentDoc?.image_url,
+        currentDoc?.filename,
+        sessionId,
+        currentDoc?.doc_id,
+        currentDoc?.filename
+      );
+
       const copilotMsg: Message = {
         sender: "copilot",
         text: res.response,
         direct_answer: res.direct_answer,
+        explanation: res.explanation,
         comparison_table: res.comparison_table,
         citations: res.citations,
+        conflicts_and_limitations: res.conflicts_and_limitations,
+        inference_source: res.inference_source,
+        attached_doc_id: res.attached_doc_id || currentDoc?.doc_id,
+        attached_doc_name: res.attached_doc_name || currentDoc?.filename,
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
       setMessages((prev) => [...prev, copilotMsg]);
@@ -131,11 +311,20 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
 
   return (
     <div className="view-container">
+      {/* Hidden File Input */}
+      <input
+        type="file"
+        ref={fileInputRef}
+        style={{ display: "none" }}
+        accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp"
+        onChange={handleFileInputChange}
+      />
+
       {/* Header with Mode Switcher */}
       <section className="section-heading" style={{ marginBottom: "16px" }}>
         <div>
           <h2>Research Copilot &amp; Discovery</h2>
-          <p>Evidence-grounded assistant and cross-study literature discovery across 1,215 curated records.</p>
+          <p>Evidence-grounded assistant, research paper analysis, and cross-study literature discovery across 1,215 curated records.</p>
         </div>
         <div style={{ display: "flex", gap: "6px" }}>
           <button
@@ -185,7 +374,7 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
           <div
             className="card"
             style={{
-              minHeight: "400px",
+              minHeight: "420px",
               maxHeight: "560px",
               overflowY: "auto",
               padding: "18px",
@@ -198,6 +387,9 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
           >
             {messages.map((m, idx) => {
               const isUser = m.sender === "user";
+              const msgKey = `msg-${idx}`;
+              const isCopied = copiedId === msgKey;
+
               return (
                 <div
                   key={idx}
@@ -210,18 +402,62 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                 >
                   <div
                     style={{
-                      maxWidth: isUser ? "75%" : "85%",
-                      padding: isUser ? "10px 16px" : "16px 20px",
-                      borderRadius: "10px",
+                      maxWidth: isUser ? "75%" : "88%",
+                      padding: isUser ? "12px 18px" : "18px 22px",
+                      borderRadius: "12px",
                       background: isUser
                         ? "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)"
                         : "var(--bg-card)",
                       color: isUser ? "#ffffff" : "var(--text-main)",
                       border: isUser ? "none" : "1px solid var(--border)",
                       boxShadow: "0 2px 10px rgba(0,0,0,0.04)",
+                      position: "relative",
                     }}
                   >
-                    {/* Direct Answer Box */}
+                    {/* User Attached Document or Image Badge */}
+                    {isUser && m.attached_doc_name && (
+                      <div
+                        style={{
+                          marginBottom: "8px",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          background: "rgba(255, 255, 255, 0.18)",
+                          padding: "3px 8px",
+                          borderRadius: "6px",
+                          fontSize: "11px",
+                          color: "#ffffff",
+                        }}
+                      >
+                        <span>📄</span>
+                        <span style={{ fontWeight: 600 }}>{m.attached_doc_name}</span>
+                        {m.attached_doc_type && (
+                          <span style={{ fontSize: "9.5px", opacity: 0.85, textTransform: "uppercase" }}>
+                            ({m.attached_doc_type})
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* User Attached Image Thumbnail */}
+                    {isUser && m.attached_image_url && (
+                      <div style={{ marginBottom: "8px" }}>
+                        <img
+                          src={m.attached_image_url}
+                          alt="Attached characterization"
+                          style={{
+                            maxWidth: "240px",
+                            maxHeight: "150px",
+                            borderRadius: "6px",
+                            objectFit: "cover",
+                            border: "1px solid rgba(255, 255, 255, 0.3)",
+                            display: "block",
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    {/* Direct Answer Box for Copilot */}
                     {!isUser && m.direct_answer && (
                       <div
                         style={{
@@ -232,23 +468,51 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                           marginBottom: "12px",
                         }}
                       >
-                        <strong style={{ fontSize: "11px", color: "var(--primary)", display: "block", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                        <strong
+                          style={{
+                            fontSize: "11px",
+                            color: "var(--primary)",
+                            display: "block",
+                            textTransform: "uppercase",
+                            letterSpacing: "0.5px",
+                          }}
+                        >
                           Direct Answer
                         </strong>
-                        <div style={{ fontSize: "13.5px", fontWeight: 600, color: "var(--text-main)", marginTop: "2px" }}>
+                        <div
+                          style={{
+                            fontSize: "13.5px",
+                            fontWeight: 600,
+                            color: "var(--text-main)",
+                            marginTop: "2px",
+                            lineHeight: "1.5",
+                          }}
+                        >
                           {m.direct_answer}
                         </div>
                       </div>
                     )}
 
                     {/* Main Text */}
-                    <div style={{ fontSize: "13px", lineHeight: "1.5", whiteSpace: "pre-line" }}>
+                    <div style={{ fontSize: "13.5px", lineHeight: "1.55", whiteSpace: "pre-line" }}>
                       {m.text}
                     </div>
 
                     {/* Multi-Paper Comparison Table if available */}
                     {!isUser && m.comparison_table && m.comparison_table.length > 0 && (
-                      <div style={{ marginTop: "12px", overflowX: "auto" }}>
+                      <div style={{ marginTop: "14px", overflowX: "auto" }}>
+                        <div
+                          style={{
+                            fontSize: "10.5px",
+                            fontWeight: 700,
+                            color: "var(--text-muted)",
+                            textTransform: "uppercase",
+                            marginBottom: "6px",
+                            letterSpacing: "0.4px",
+                          }}
+                        >
+                          EVIDENCE COMPARISON
+                        </div>
                         <table className="data-table" style={{ fontSize: "11px", width: "100%" }}>
                           <thead>
                             <tr>
@@ -276,42 +540,99 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
 
                     {/* Evidence Citations */}
                     {!isUser && m.citations && m.citations.length > 0 && (
-                      <div style={{ marginTop: "10px", paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
-                        <span style={{ fontSize: "10px", fontWeight: 700, color: "#64748b", display: "block", marginBottom: "4px" }}>
-                          CITATIONS:
+                      <div style={{ marginTop: "12px", paddingTop: "8px", borderTop: "1px solid var(--border)" }}>
+                        <span style={{ fontSize: "10.5px", fontWeight: 700, color: "var(--text-muted)", display: "block", marginBottom: "4px" }}>
+                          CITATIONS &amp; GROUNDED EVIDENCE:
                         </span>
                         {m.citations.map((c, cIdx) => (
-                          <div key={cIdx} style={{ fontSize: "11px", color: "#475569", marginBottom: "3px" }}>
-                            <strong style={{ color: "#1e40af" }}>{c.paper_id}</strong> (p. {c.page_number}): "{c.evidence_quote}"
+                          <div key={cIdx} style={{ fontSize: "11.5px", color: "var(--text-secondary)", marginBottom: "4px", lineHeight: "1.4" }}>
+                            <strong style={{ color: "var(--primary)" }}>{c.paper_id}</strong> (Page {c.page_number}): "{c.evidence_quote}"
                           </div>
                         ))}
                       </div>
                     )}
 
-                    {/* Workflow Actions */}
-                    {!isUser && idx > 0 && onNavigate && (
-                      <div style={{ marginTop: "12px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", display: "flex", gap: "6px" }}>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          style={{ fontSize: "10px", padding: "3px 8px" }}
-                          onClick={() => onNavigate("Materials Designer")}
-                        >
-                          ⚗ Send to Designer
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          style={{ fontSize: "10px", padding: "3px 8px" }}
-                          onClick={() => onNavigate("Property Prediction")}
-                        >
-                          ⌁ Simulate (ML)
-                        </button>
+                    {/* Action Bar: Copy Actions & Workflows */}
+                    <div
+                      style={{
+                        marginTop: "12px",
+                        paddingTop: "8px",
+                        borderTop: isUser ? "1px solid rgba(255,255,255,0.2)" : "1px solid var(--border)",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "6px",
+                      }}
+                    >
+                      {/* Left: Module Actions for Copilot */}
+                      {!isUser && onNavigate ? (
+                        <div style={{ display: "flex", gap: "6px" }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ fontSize: "10.5px", padding: "3px 8px" }}
+                            onClick={() => onNavigate("Materials Designer")}
+                          >
+                            ⚗ Send to Designer
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ fontSize: "10.5px", padding: "3px 8px" }}
+                            onClick={() => onNavigate("Property Prediction")}
+                          >
+                            ⌁ Simulate (ML)
+                          </button>
+                        </div>
+                      ) : <div />}
+
+                      {/* Right: Copy Button */}
+                      <div>
+                        {isUser ? (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyQuestion(m.text, msgKey)}
+                            style={{
+                              background: "rgba(255,255,255,0.2)",
+                              border: "none",
+                              color: "#ffffff",
+                              borderRadius: "4px",
+                              padding: "2px 8px",
+                              fontSize: "11px",
+                              cursor: "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                            }}
+                            title="Copy user question to clipboard"
+                          >
+                            <span>{isCopied ? "✓ Copied" : "📋 Copy"}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyAnswer(m, msgKey)}
+                            className="btn btn-secondary btn-sm"
+                            style={{
+                              fontSize: "11px",
+                              padding: "3px 9px",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              color: isCopied ? "#16a34a" : "var(--text-main)",
+                              fontWeight: isCopied ? 600 : 500,
+                            }}
+                            title="Copy formatted answer with tables and citations"
+                          >
+                            <span>{isCopied ? "✓ Copied" : "📋 Copy Answer"}</span>
+                          </button>
+                        )}
                       </div>
-                    )}
+                    </div>
                   </div>
 
-                  <span style={{ fontSize: "10px", color: "#94a3b8", marginTop: "3px", marginInline: "6px" }}>
+                  <span style={{ fontSize: "10px", color: "var(--text-muted)", marginTop: "4px", marginInline: "6px" }}>
                     {m.timestamp}
                   </span>
                 </div>
@@ -319,37 +640,182 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
             })}
 
             {loading && (
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "var(--text-secondary)", fontSize: "12px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "var(--text-secondary)", fontSize: "12px", padding: "8px" }}>
                 <div className="spinner" style={{ width: 14, height: 14 }} />
                 <span>Searching literature corpus and synthesizing answer...</span>
               </div>
             )}
+
+            <div ref={chatBottomRef} />
           </div>
 
-          {/* Question Input */}
+          {/* Attachment Preview Card if Selected, Uploading, or Error */}
+          {(selectedFile || uploading || uploadError) && (
+            <div
+              style={{
+                marginBottom: "10px",
+                padding: "10px 14px",
+                borderRadius: "8px",
+                background: uploadError ? "#fef2f2" : "#f0fdf4",
+                border: uploadError ? "1px solid #fecaca" : "1px solid #bbf7d0",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "12px",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+                {previewUrl ? (
+                  <img
+                    src={previewUrl}
+                    alt="Preview"
+                    style={{ width: "32px", height: "32px", borderRadius: "4px", objectFit: "cover" }}
+                  />
+                ) : (
+                  <span style={{ fontSize: "20px" }}>
+                    {selectedFile?.name.endsWith(".pdf") ? "📄" : selectedFile?.name.endsWith(".docx") ? "📝" : "📋"}
+                  </span>
+                )}
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <span
+                      style={{
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        color: uploadError ? "#991b1b" : "#166534",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        maxWidth: "260px",
+                      }}
+                    >
+                      {selectedFile?.name || "Attached file"}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: "10px",
+                        fontWeight: 700,
+                        padding: "1px 6px",
+                        borderRadius: "4px",
+                        background: uploadError ? "#fee2e2" : "#dcfce7",
+                        color: uploadError ? "#dc2626" : "#15803d",
+                        textTransform: "uppercase",
+                      }}
+                    >
+                      {selectedFile?.name.split(".").pop()?.toUpperCase() || "DOC"}
+                    </span>
+                    {selectedFile && (
+                      <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                        ({(selectedFile.size / 1024).toFixed(0)} KB)
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: "11.5px", marginTop: "2px", color: uploadError ? "#dc2626" : "#15803d" }}>
+                    {uploading && (
+                      <span style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                        <span className="spinner" style={{ width: 10, height: 10 }} />
+                        Uploading &amp; extracting scientific entities...
+                      </span>
+                    )}
+                    {!uploading && uploadedDoc && (
+                      <span>
+                        ✓ Successfully processed · {uploadedDoc.total_pages} page(s) extracted
+                        {uploadedDoc.detected_entities?.dopants && uploadedDoc.detected_entities.dopants.length > 0 && (
+                          <span style={{ marginLeft: "6px", color: "var(--primary)" }}>
+                            (Dopants: {uploadedDoc.detected_entities.dopants.slice(0, 3).join(", ")})
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    {uploadError && <span>⚠️ {uploadError}</span>}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleRemoveAttachment}
+                style={{
+                  background: "#fee2e2",
+                  border: "none",
+                  color: "#ef4444",
+                  width: "22px",
+                  height: "22px",
+                  borderRadius: "50%",
+                  cursor: "pointer",
+                  fontWeight: 700,
+                  fontSize: "12px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+                title="Remove attached file"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {/* Question Input Form with Attachment Button & Drag-and-Drop */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
               handleSendMessage();
             }}
-            style={{ display: "flex", gap: "8px" }}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            style={{
+              display: "flex",
+              gap: "8px",
+              padding: dragOver ? "6px" : "0",
+              borderRadius: "8px",
+              border: dragOver ? "2px dashed var(--primary)" : "none",
+              backgroundColor: dragOver ? "var(--primary-subtle)" : "transparent",
+              transition: "all 0.15s ease",
+            }}
           >
+            {/* Attachment Button */}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={loading || uploading}
+              style={{
+                padding: "8px 12px",
+                fontSize: "15px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: "6px",
+              }}
+              title="Upload research paper (PDF, DOCX, TXT) or image (PNG, JPG, WEBP)"
+            >
+              📎
+            </button>
+
             <input
               type="text"
               className="input-field"
-              placeholder="Ask a scientific question (e.g. 'What is the effect of Mg doping on rate capability?')..."
+              placeholder={
+                uploadedDoc
+                  ? `Ask a scientific question about ${uploadedDoc.filename} (e.g. 'Summarize reported capacity and dopants')...`
+                  : "Ask a scientific question or drag & drop a PDF paper here..."
+              }
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              disabled={loading}
+              disabled={loading || uploading}
               style={{ flex: 1, padding: "8px 12px", fontSize: "13px" }}
             />
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={loading || !input.trim()}
-              style={{ padding: "8px 18px", fontWeight: 600 }}
+              disabled={loading || uploading || (!input.trim() && !uploadedDoc)}
+              style={{ padding: "8px 18px", fontWeight: 600, display: "flex", alignItems: "center", gap: "6px" }}
             >
-              Send ➔
+              <span>Send</span>
+              <span>➔</span>
             </button>
           </form>
         </div>

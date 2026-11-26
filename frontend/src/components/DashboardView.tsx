@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, type CopilotResponse, type DashboardData } from "../api";
+import { api, type CopilotResponse, type DashboardData, type UploadedCopilotDoc } from "../api";
+import { copyToClipboard, formatAnswerForClipboard } from "../utils/clipboard";
 import {
   getChatSessions,
   getChatSession,
@@ -75,11 +76,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
   }, []);
 
-  // Image Upload State (Task 1: Research Copilot Attachment)
+  // Document & Image Upload State (Research Copilot Attachment)
   const [attachedFile, setAttachedFile] = useState<File | null>(null);
   const [attachedPreview, setAttachedPreview] = useState<string | null>(null);
-  const [uploadingImage, setUploadingImage] = useState(false);
+  const [attachedDoc, setAttachedDoc] = useState<UploadedCopilotDoc | null>(null);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [uploadDocError, setUploadDocError] = useState<string | null>(null);
   const [enlargedImageUrl, setEnlargedImageUrl] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const followUpFileInputRef = useRef<HTMLInputElement>(null);
@@ -174,29 +178,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   }, [messages, loading]);
 
-  // Handle Image File Selection
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle Research Paper & Image File Selection
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     // Validate size (25MB limit)
     const MAX_SIZE = 25 * 1024 * 1024;
     if (file.size > MAX_SIZE) {
-      alert("File size exceeds 25 MB limit. Please select an image under 25 MB.");
+      alert(`File size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds 25 MB limit.`);
       return;
     }
 
     // Validate format
-    const allowed = [".png", ".jpg", ".jpeg", ".webp", ".tiff", ".tif"];
+    const allowed = [".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".webp", ".tiff", ".tif"];
     const ext = "." + file.name.split(".").pop()?.toLowerCase();
     if (!allowed.includes(ext)) {
-      alert(`Unsupported image format (${ext}). Allowed formats: ${allowed.join(", ")}`);
+      alert(`Unsupported format (${ext}). Allowed formats: PDF, DOCX, TXT documents or PNG, JPG, WEBP images.`);
       return;
     }
 
     setAttachedFile(file);
-    const objectUrl = URL.createObjectURL(file);
-    setAttachedPreview(objectUrl);
+    setUploadDocError(null);
+
+    const isImg = file.type.startsWith("image/") || [".png", ".jpg", ".jpeg", ".webp", ".tiff", ".tif"].includes(ext);
+    if (isImg) {
+      const objectUrl = URL.createObjectURL(file);
+      setAttachedPreview(objectUrl);
+    } else {
+      setAttachedPreview(null);
+    }
+
+    // Process & extract document text or image metadata via Copilot processor
+    setUploadingDoc(true);
+    try {
+      const doc = await api.uploadCopilotDocument(file, currentSessionId || undefined);
+      setAttachedDoc(doc);
+    } catch (uploadErr: any) {
+      console.error("Document upload failed:", uploadErr);
+      setUploadDocError(uploadErr.message || "Failed to process document.");
+    } finally {
+      setUploadingDoc(false);
+    }
   };
 
   const handleRemoveAttachedFile = () => {
@@ -205,37 +228,63 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
     setAttachedFile(null);
     setAttachedPreview(null);
+    setAttachedDoc(null);
+    setUploadDocError(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
     if (followUpFileInputRef.current) followUpFileInputRef.current.value = "";
   };
 
+  // Copy Question Action
+  const handleCopyQuestion = async (text: string, msgId: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopiedMsgId(msgId);
+      setTimeout(() => setCopiedMsgId(null), 2000);
+    }
+  };
+
+  // Copy Answer Action
+  const handleCopyAnswer = async (msg: ChatMessage, msgId: string) => {
+    const formatted = formatAnswerForClipboard({
+      text: msg.text,
+      direct_answer: msg.direct_answer,
+      explanation: msg.explanation,
+      comparison_table: msg.comparison_table,
+      citations: msg.citations,
+      conflicts_and_limitations: msg.conflicts_and_limitations,
+      attached_doc_name: msg.attached_doc_name,
+      attached_image_name: msg.attached_image_name,
+    });
+    const ok = await copyToClipboard(formatted);
+    if (ok) {
+      setCopiedMsgId(msgId);
+      setTimeout(() => setCopiedMsgId(null), 2000);
+    }
+  };
+
   const handleSend = async (customQuery?: string) => {
     const q = (customQuery || query).trim();
-    if ((!q && !attachedFile) || loading) return;
+    if ((!q && !attachedFile && !attachedDoc) || loading || uploadingDoc) return;
 
-    const actualQuery = q || (attachedFile ? `Characterization analysis for ${attachedFile.name}` : "");
+    const activeDoc = attachedDoc;
+    const currentPreview = attachedPreview;
+    const actualQuery =
+      q ||
+      (activeDoc
+        ? activeDoc.doc_type === "paper"
+          ? `Summarize ${activeDoc.filename} and report key electrochemical properties, dopants, and cycling performance.`
+          : `Analyze characterization image (${activeDoc.filename}) and describe phases and morphology.`
+        : attachedFile
+        ? `Characterization analysis for ${attachedFile.name}`
+        : "");
+
     let targetSessionId = currentSessionId;
     const timeNow = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: true }).toLowerCase();
 
-    // 1. Upload attached characterization image if present
-    let uploadedImageUrl: string | undefined = undefined;
-    let uploadedImageName: string | undefined = undefined;
+    const uploadedImageUrl = activeDoc?.image_url || undefined;
+    const uploadedImageName = activeDoc?.filename || attachedFile?.name || undefined;
 
-    if (attachedFile) {
-      setUploadingImage(true);
-      try {
-        const uploadRes = await api.uploadImage(attachedFile, "copilot");
-        uploadedImageUrl = uploadRes.url;
-        uploadedImageName = uploadRes.original_filename;
-      } catch (uploadErr: any) {
-        console.error("Image upload failed:", uploadErr);
-        alert(`Notice: Image upload failed (${uploadErr.message}). Continuing with text query.`);
-      } finally {
-        setUploadingImage(false);
-      }
-    }
-
-    // Clean up local preview
+    // Clean up local preview widget state
     handleRemoveAttachedFile();
 
     // 2. Manage chat session state
@@ -250,8 +299,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         sender: "user",
         text: actualQuery,
         timestamp: timeNow,
-        attached_image_url: uploadedImageUrl,
+        attached_image_url: uploadedImageUrl || (currentPreview ? currentPreview : undefined),
         attached_image_name: uploadedImageName,
+        attached_doc_id: activeDoc?.doc_id,
+        attached_doc_name: activeDoc?.filename,
+        attached_doc_type: activeDoc?.file_type,
+        attached_doc_pages: activeDoc?.total_pages,
       };
       const updatedSession = addMessageToSession(targetSessionId, userMsg, actualQuery, selectedCandidate);
       setMessages([...updatedSession.messages]);
@@ -272,7 +325,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         compContext,
         historyPayload,
         uploadedImageUrl,
-        uploadedImageName
+        uploadedImageName,
+        targetSessionId || undefined,
+        activeDoc?.doc_id,
+        activeDoc?.filename
       );
 
       const copilotMsg: Omit<ChatMessage, "id"> = {
@@ -283,6 +339,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         comparison_table: res.comparison_table,
         citations: res.citations,
         conflicts_and_limitations: res.conflicts_and_limitations,
+        attached_doc_id: res.attached_doc_id || activeDoc?.doc_id,
+        attached_doc_name: res.attached_doc_name || activeDoc?.filename,
         timestamp: new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: true }).toLowerCase(),
       };
 
@@ -359,12 +417,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   if (messages.length === 0) {
     return (
       <div className="novyte-q-canvas">
-        {/* Hidden File Input for Characterization Images */}
+        {/* Hidden File Input for Documents & Images */}
         <input
           type="file"
           ref={fileInputRef}
           style={{ display: "none" }}
-          accept=".png,.jpg,.jpeg,.webp,.tiff,.tif"
+          accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp"
           onChange={handleFileChange}
         />
 
@@ -372,33 +430,69 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* Main Question Heading */}
           <h1 className="novyte-q-title">What should ECMT AI work on?</h1>
 
-          {/* Floating Image Attachment Preview */}
-          {attachedPreview && (
+          {/* Floating Document or Image Attachment Preview */}
+          {(attachedFile || uploadingDoc || uploadDocError) && (
             <div
               style={{
                 marginBottom: "12px",
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "10px",
-                padding: "6px 14px 6px 8px",
-                background: "#ffffff",
-                border: "1px solid #bfdbfe",
+                padding: "6px 14px 6px 10px",
+                background: uploadDocError ? "#fef2f2" : "#ffffff",
+                border: uploadDocError ? "1px solid #fecaca" : "1px solid #bfdbfe",
                 borderRadius: "9999px",
                 boxShadow: "0 4px 14px rgba(37, 99, 235, 0.08)",
-                fontSize: "13.5px",
+                fontSize: "13px",
               }}
             >
-              <img
-                src={attachedPreview}
-                alt="Characterization preview"
-                style={{ width: "28px", height: "28px", borderRadius: "6px", objectFit: "cover" }}
-              />
-              <span style={{ fontWeight: 600, color: "#1d4ed8", maxWidth: "240px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {attachedFile?.name}
-              </span>
-              <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-                ({((attachedFile?.size || 0) / (1024 * 1024)).toFixed(2)} MB)
-              </span>
+              {attachedPreview ? (
+                <img
+                  src={attachedPreview}
+                  alt="Characterization preview"
+                  style={{ width: "26px", height: "26px", borderRadius: "4px", objectFit: "cover" }}
+                />
+              ) : (
+                <span style={{ fontSize: "16px" }}>
+                  {attachedFile?.name.endsWith(".pdf") ? "📄" : attachedFile?.name.endsWith(".docx") ? "📝" : "📋"}
+                </span>
+              )}
+
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", maxWidth: "340px", overflow: "hidden" }}>
+                <span style={{ fontWeight: 600, color: uploadDocError ? "#dc2626" : "#1d4ed8", textOverflow: "ellipsis", whiteSpace: "nowrap", overflow: "hidden" }}>
+                  {attachedFile?.name}
+                </span>
+                <span
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 700,
+                    padding: "1px 5px",
+                    borderRadius: "4px",
+                    background: uploadDocError ? "#fee2e2" : "#eff6ff",
+                    color: uploadDocError ? "#dc2626" : "#2563eb",
+                    textTransform: "uppercase",
+                  }}
+                >
+                  {attachedFile?.name.split(".").pop()?.toUpperCase() || "DOC"}
+                </span>
+                {uploadingDoc && (
+                  <span style={{ fontSize: "11px", color: "#64748b", display: "flex", alignItems: "center", gap: "4px" }}>
+                    <span className="spinner" style={{ width: 10, height: 10 }} />
+                    Processing...
+                  </span>
+                )}
+                {!uploadingDoc && attachedDoc && (
+                  <span style={{ fontSize: "11px", color: "#16a34a", fontWeight: 600 }}>
+                    ✓ {attachedDoc.total_pages} page(s)
+                  </span>
+                )}
+                {uploadDocError && (
+                  <span style={{ fontSize: "11px", color: "#dc2626" }}>
+                    ⚠️ {uploadDocError}
+                  </span>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={handleRemoveAttachedFile}
@@ -414,8 +508,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   justifyContent: "center",
                   cursor: "pointer",
                   border: "none",
+                  marginLeft: "4px",
                 }}
-                title="Remove attached image"
+                title="Remove attached file"
               >
                 ✕
               </button>
@@ -428,7 +523,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               type="button"
               className="novyte-q-plus"
               onClick={() => fileInputRef.current?.click()}
-              title="Attach characterization image (XRD pattern, SEM micrograph, TEM, or electrode photo)"
+              title="Upload research paper (PDF, DOCX, TXT) or characterization image (PNG, JPG, WEBP)"
               style={{
                 cursor: "pointer",
                 background: "none",
@@ -454,7 +549,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               className="novyte-q-arrow-btn"
               onClick={() => handleSend()}
               title="Submit research inquiry to ECMT AI"
-              disabled={uploadingImage || loading}
+              disabled={uploadingDoc || loading}
             >
               ➔
             </button>
@@ -747,12 +842,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         padding: "20px 24px",
       }}
     >
-      {/* Hidden File Input for Follow-up Characterization Images */}
+      {/* Hidden File Input for Follow-up Documents & Images */}
       <input
         type="file"
         ref={followUpFileInputRef}
         style={{ display: "none" }}
-        accept=".png,.jpg,.jpeg,.webp,.tiff,.tif"
+        accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp"
         onChange={handleFileChange}
       />
 
@@ -927,6 +1022,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   fontWeight: 500,
                 }}
               >
+                {/* Attached Document Badge */}
+                {m.attached_doc_name && (
+                  <div
+                    style={{
+                      marginBottom: "10px",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      background: "rgba(255, 255, 255, 0.18)",
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                      color: "#ffffff",
+                    }}
+                  >
+                    <span>📄</span>
+                    <span style={{ fontWeight: 600 }}>{m.attached_doc_name}</span>
+                    {m.attached_doc_type && (
+                      <span style={{ fontSize: "10px", opacity: 0.85, textTransform: "uppercase" }}>
+                        ({m.attached_doc_type})
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {/* Attached Image Thumbnail */}
                 {m.attached_image_url && (
                   <div style={{ marginBottom: "10px" }}>
@@ -965,7 +1085,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </div>
                   </div>
                 )}
-                {m.text}
+
+                <div>{m.text}</div>
+
+                {/* Copy Question & Timestamp Bar */}
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginTop: "10px",
+                    paddingTop: "6px",
+                    borderTop: "1px solid rgba(255,255,255,0.15)",
+                  }}
+                >
+                  <span style={{ fontSize: "11px", opacity: 0.7 }}>{m.timestamp}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyQuestion(m.text, `user-${m.id || idx}`)}
+                    style={{
+                      background: "rgba(255, 255, 255, 0.2)",
+                      border: "none",
+                      color: "#ffffff",
+                      borderRadius: "4px",
+                      padding: "2px 8px",
+                      fontSize: "11px",
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                    }}
+                    title="Copy user question to clipboard"
+                  >
+                    <span>{copiedMsgId === `user-${m.id || idx}` ? "✓ Copied" : "📋 Copy"}</span>
+                  </button>
+                </div>
               </div>
             ) : (
               <div
@@ -1141,6 +1295,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     ))}
                   </div>
                 )}
+
+                {/* Action Bar: Copy Answer & Timestamp */}
+                <div
+                  style={{
+                    marginTop: "16px",
+                    paddingTop: "12px",
+                    borderTop: "1px solid var(--border)",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
+                  <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>{m.timestamp}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyAnswer(m, `copilot-${m.id || idx}`)}
+                    className="btn btn-secondary btn-sm"
+                    style={{
+                      fontSize: "12px",
+                      padding: "4px 12px",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                      color: copiedMsgId === `copilot-${m.id || idx}` ? "#16a34a" : "var(--text-main)",
+                      fontWeight: copiedMsgId === `copilot-${m.id || idx}` ? 600 : 500,
+                    }}
+                    title="Copy formatted answer with tables and citations"
+                  >
+                    <span>{copiedMsgId === `copilot-${m.id || idx}` ? "✓ Copied" : "📋 Copy Answer"}</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1168,7 +1353,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Floating Bottom Input Bar for Follow-up questions */}
       <div style={{ marginTop: "16px" }}>
-        {attachedPreview && (
+        {(attachedFile || uploadingDoc || uploadDocError) && (
           <div
             style={{
               marginBottom: "8px",
@@ -1176,21 +1361,60 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               alignItems: "center",
               gap: "10px",
               padding: "4px 12px 4px 8px",
-              background: "#ffffff",
-              border: "1px solid #bfdbfe",
+              background: uploadDocError ? "#fef2f2" : "#ffffff",
+              border: uploadDocError ? "1px solid #fecaca" : "1px solid #bfdbfe",
               borderRadius: "9999px",
               boxShadow: "0 2px 8px rgba(37, 99, 235, 0.08)",
               fontSize: "12.5px",
             }}
           >
-            <img
-              src={attachedPreview}
-              alt="Preview"
-              style={{ width: "24px", height: "24px", borderRadius: "4px", objectFit: "cover" }}
-            />
-            <span style={{ fontWeight: 600, color: "#1d4ed8", maxWidth: "200px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {attachedFile?.name}
-            </span>
+            {attachedPreview ? (
+              <img
+                src={attachedPreview}
+                alt="Preview"
+                style={{ width: "24px", height: "24px", borderRadius: "4px", objectFit: "cover" }}
+              />
+            ) : (
+              <span style={{ fontSize: "16px" }}>
+                {attachedFile?.name.endsWith(".pdf") ? "📄" : attachedFile?.name.endsWith(".docx") ? "📝" : "📋"}
+              </span>
+            )}
+
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", maxWidth: "300px", overflow: "hidden" }}>
+              <span style={{ fontWeight: 600, color: uploadDocError ? "#dc2626" : "#1d4ed8", textOverflow: "ellipsis", whiteSpace: "nowrap", overflow: "hidden" }}>
+                {attachedFile?.name}
+              </span>
+              <span
+                style={{
+                  fontSize: "9.5px",
+                  fontWeight: 700,
+                  padding: "1px 5px",
+                  borderRadius: "4px",
+                  background: uploadDocError ? "#fee2e2" : "#eff6ff",
+                  color: uploadDocError ? "#dc2626" : "#2563eb",
+                  textTransform: "uppercase",
+                }}
+              >
+                {attachedFile?.name.split(".").pop()?.toUpperCase() || "DOC"}
+              </span>
+              {uploadingDoc && (
+                <span style={{ fontSize: "11px", color: "#64748b", display: "flex", alignItems: "center", gap: "4px" }}>
+                  <span className="spinner" style={{ width: 10, height: 10 }} />
+                  Processing...
+                </span>
+              )}
+              {!uploadingDoc && attachedDoc && (
+                <span style={{ fontSize: "11px", color: "#16a34a", fontWeight: 600 }}>
+                  ✓ {attachedDoc.total_pages} page(s)
+                </span>
+              )}
+              {uploadDocError && (
+                <span style={{ fontSize: "11px", color: "#dc2626" }}>
+                  ⚠️ {uploadDocError}
+                </span>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={handleRemoveAttachedFile}
@@ -1207,7 +1431,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 cursor: "pointer",
                 border: "none",
               }}
-              title="Remove attached image"
+              title="Remove attached file"
             >
               ✕
             </button>
@@ -1219,7 +1443,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             type="button"
             className="novyte-q-plus"
             onClick={() => followUpFileInputRef.current?.click()}
-            title="Attach XRD pattern, SEM micrograph, TEM, or electrode photo"
+            title="Upload research paper (PDF, DOCX, TXT) or characterization image (PNG, JPG, WEBP)"
             style={{
               cursor: "pointer",
               background: "none",
@@ -1244,7 +1468,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <button
             className="novyte-q-arrow-btn"
             onClick={() => handleSend()}
-            disabled={loading || uploadingImage}
+            disabled={loading || uploadingDoc}
             title="Send inquiry"
           >
             ➔

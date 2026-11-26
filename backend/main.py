@@ -334,6 +334,9 @@ class CopilotChatRequest(BaseModel):
     recent_history: Optional[List[Dict[str, Any]]] = None
     attached_image_url: Optional[str] = None
     attached_image_name: Optional[str] = None
+    session_id: Optional[str] = None
+    attached_doc_id: Optional[str] = None
+    attached_doc_name: Optional[str] = None
 
     @property
     def prompt_text(self) -> str:
@@ -1319,6 +1322,7 @@ def copilot_chat(req: CopilotChatRequest):
     Novyte AI-grade Grounded LMFP Research Copilot.
     References the 1,215 master literature records, uploaded peer-reviewed papers,
     and Stage 1-3 extracted properties using hybrid RAG (BM25 + Semantic + Structured).
+    Supports attached research papers (PDF, DOCX, TXT) and characterization images.
     """
     copilot = get_research_copilot()
     
@@ -1339,17 +1343,20 @@ def copilot_chat(req: CopilotChatRequest):
         query=prompt,
         current_composition=req.current_composition,
         recent_history=history,
+        session_id=req.session_id,
+        attached_doc_id=req.attached_doc_id,
+        attached_image_url=req.attached_image_url,
+        attached_image_name=req.attached_image_name,
     )
 
     image_notice = ""
-    if req.attached_image_name or req.attached_image_url:
+    # Only add legacy notice if not already processed by multimodal vision or document RAG
+    if (req.attached_image_name or req.attached_image_url) and not res.inference_source.startswith(("hosted_gemini_vision", "deterministic_image_inspection", "uploaded_paper_rag")):
         img_label = req.attached_image_name or "Characterization Image"
         image_notice = (
             f"📷 **Attached Characterization Image**: `{img_label}`\n\n"
-            f"> ℹ️ **Image Analysis Notice**: The attached image has been securely archived and linked to this research inquiry. "
-            f"Automated computer-vision interpretation (such as automated XRD peak indexing or SEM micrograph grain-size segmentation) "
-            f"is currently not enabled on this local Qwen3:4B text inference configuration. "
-            f"Visual analysis was not fabricated. Below is the grounded literature evidence and electrochemical analysis for your scientific query:\n\n"
+            f"> ℹ️ **Image Analysis Notice**: The attached image has been securely linked to this research inquiry. "
+            f"Below is the grounded literature evidence and electrochemical analysis for your scientific query:\n\n"
         )
 
     final_response = (image_notice + res.response) if image_notice else res.response
@@ -1374,7 +1381,93 @@ def copilot_chat(req: CopilotChatRequest):
         "sample_profiles": res.sample_profiles,
         "attached_image_url": req.attached_image_url,
         "attached_image_name": req.attached_image_name,
+        "attached_doc_id": req.attached_doc_id,
+        "attached_doc_name": req.attached_doc_name,
     }
+
+
+@app.post("/api/copilot/upload")
+async def upload_copilot_document(
+    file: UploadFile = File(...),
+    session_id: Optional[str] = Form(None),
+    category: str = Form("copilot"),
+    current_user: Optional[Dict[str, Any]] = Depends(get_current_user),
+):
+    """
+    Upload and process a research paper (PDF, DOCX, TXT) or scientific image (PNG, JPG, WEBP)
+    into the active Copilot conversation context.
+    Validates file size (25MB limit), enforces safe sanitized naming, extracts text/page references,
+    and registers document in session-isolated store.
+    """
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No filename provided.")
+
+    ext = Path(file.filename).suffix.lower()
+    allowed_extensions = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
+    if ext not in allowed_extensions:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file format '{ext}'. Allowed formats: {', '.join(sorted(allowed_extensions))}",
+        )
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds maximum allowed size of 25MB ({len(content)/(1024*1024):.1f} MB).",
+        )
+
+    from copilot.document_processor import process_uploaded_file, get_doc_store
+    try:
+        doc = process_uploaded_file(content, file.filename, file.content_type)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Failed to process document: {str(exc)}")
+
+    # If it's an image, also save to cloud / local storage so it can be viewed in chat
+    if doc.doc_type == "image":
+        clean_base = sanitize_filename(Path(file.filename).stem)
+        unique_name = f"{clean_base}_{uuid.uuid4().hex[:8]}{ext}"
+        rel_path = f"images/{unique_name}"
+        storage_res = save_file(content, rel_path, file.content_type)
+        doc.image_url = storage_res.get("url")
+
+    # Store in session
+    effective_session_id = session_id or "default"
+    get_doc_store().add_document(effective_session_id, doc)
+
+    return {
+        "status": "success",
+        "doc_id": doc.doc_id,
+        "filename": doc.filename,
+        "file_type": doc.file_type,
+        "doc_type": doc.doc_type,
+        "total_pages": doc.total_pages,
+        "file_size_bytes": doc.file_size_bytes,
+        "uploaded_at": doc.uploaded_at,
+        "detected_entities": doc.detected_entities,
+        "summary_preview": doc.summary_preview,
+        "image_url": doc.image_url,
+        "session_id": effective_session_id,
+    }
+
+
+@app.get("/api/copilot/documents/{session_id}")
+def get_copilot_documents(session_id: str):
+    """List all uploaded documents associated with a specific conversation session."""
+    from copilot.document_processor import get_doc_store
+    docs = get_doc_store().get_documents(session_id)
+    return [d.to_dict() for d in docs]
+
+
+@app.delete("/api/copilot/documents/{session_id}/{doc_id}")
+def delete_copilot_document(session_id: str, doc_id: str):
+    """Delete an uploaded document from a specific conversation session."""
+    from copilot.document_processor import get_doc_store
+    deleted = get_doc_store().delete_document(session_id, doc_id)
+    return {"status": "success", "deleted": deleted}
+
 
 
 @app.get("/api/copilot/trends")

@@ -79,10 +79,15 @@ class LMFPResearchCopilot:
         current_composition: Optional[Dict[str, Any]] = None,
         recent_history: Optional[List[Dict[str, Any]]] = None,
         force_deterministic: bool = False,
+        session_id: Optional[str] = None,
+        attached_doc_id: Optional[str] = None,
+        attached_image_url: Optional[str] = None,
+        attached_image_name: Optional[str] = None,
     ) -> CopilotResponseData:
         """
         Process a scientific research question through intent routing, context resolution,
         decomposition, retrieval planning, evidence sufficiency evaluation, and grounded synthesis.
+        Supports attached research papers (PDF, DOCX, TXT) and characterization images.
         """
         # Step 1: Stateful Multi-Turn Context Resolution
         effective_query, context_state = self.context_resolver.resolve_context(
@@ -90,6 +95,133 @@ class LMFPResearchCopilot:
             recent_history=recent_history,
             current_composition=current_composition,
         )
+
+        # Step 1.5: Check for Uploaded Research Papers or Characterization Images in Context
+        from copilot.document_processor import get_doc_store, search_uploaded_document_pages, synthesize_uploaded_paper_answer
+        from copilot.llm_client import dispatch_image_analysis
+
+        doc_store = get_doc_store()
+        session_docs = doc_store.get_documents(session_id) if session_id else []
+        if attached_doc_id:
+            specific_doc = doc_store.get_document(session_id or "", attached_doc_id)
+            if specific_doc and not any(d.doc_id == specific_doc.doc_id for d in session_docs):
+                session_docs.append(specific_doc)
+
+        # A: Check if query relates to an uploaded research paper
+        paper_docs = [d for d in session_docs if d.doc_type == "paper"]
+        is_paper_query = bool(
+            attached_doc_id
+            or (paper_docs and any(k in effective_query.lower() for k in [
+                "this paper", "the paper", "uploaded", "summarize", "reported capacity", "what dopants",
+                "compare this paper", "investigated", "this study", "the document", "in paper"
+            ]))
+        )
+
+        if paper_docs and is_paper_query:
+            paper_matches = search_uploaded_document_pages(paper_docs, effective_query)
+            ans = synthesize_uploaded_paper_answer(effective_query, paper_docs, paper_matches)
+            if ans:
+                citation_objs = [
+                    CopilotCitation(
+                        paper_id=c["paper_id"],
+                        page_number=c.get("page_number", 1),
+                        sample_label=c.get("sample_label", ""),
+                        evidence_quote=c.get("evidence_quote", ""),
+                    )
+                    for c in ans.get("citations", [])
+                ]
+                return CopilotResponseData(
+                    response=ans["response"],
+                    direct_answer=ans["direct_answer"],
+                    explanation=ans["explanation"],
+                    comparison_table=ans.get("comparison_table"),
+                    sourced_facts=[],
+                    engine_facts=[],
+                    citations=citation_objs,
+                    conflicts_and_limitations=ans.get("conflicts_and_limitations", ""),
+                    inference_source=ans.get("inference_source", "uploaded_paper_rag"),
+                    context_state=dataclasses.asdict(context_state),
+                    intent_payload=dataclasses.asdict(self.classifier.classify_intent(effective_query)),
+                )
+
+        # B: Check if query relates to an attached characterization image
+        image_docs = [d for d in session_docs if d.doc_type == "image"]
+        active_img = image_docs[-1] if image_docs else None
+        if attached_image_name or active_img:
+            img_name = attached_image_name or (active_img.filename if active_img else "Characterization Image")
+            img_bytes = (active_img.image_bytes if active_img else None) or b""
+
+            is_image_question = any(k in effective_query.lower() for k in [
+                "explain this", "explain the", "graph", "trend", "curve", "plot", "xrd", "sem", "tem",
+                "image", "figure", "pattern", "diffract", "micrograph", "extract the value"
+            ])
+            if is_image_question or (attached_image_name and not effective_query.strip()):
+                vision_ans, source = dispatch_image_analysis(
+                    query=effective_query or f"Analyze this battery characterization image: {img_name}",
+                    image_bytes=img_bytes,
+                    image_name=img_name,
+                    mime_type="image/png",
+                )
+                if vision_ans:
+                    direct_ans = vision_ans.split("\n\n")[0].replace("###", "").strip()
+                    return CopilotResponseData(
+                        response=f"### 🔬 Multimodal Characterization Analysis\n\n**Direct Answer**:\n{direct_ans}\n\n{vision_ans}",
+                        direct_answer=direct_ans,
+                        explanation=vision_ans,
+                        comparison_table=None,
+                        sourced_facts=[],
+                        engine_facts=[],
+                        citations=[
+                            CopilotCitation(
+                                paper_id=f"Attached Image: {img_name}",
+                                page_number=1,
+                                sample_label="Specimen",
+                                evidence_quote=f"Multimodal vision inspection for '{img_name}'.",
+                            )
+                        ],
+                        conflicts_and_limitations="Multimodal vision inference via hosted Gemini 2.0 Flash.",
+                        inference_source=source,
+                        context_state=dataclasses.asdict(context_state),
+                        intent_payload=dataclasses.asdict(self.classifier.classify_intent(effective_query)),
+                    )
+                else:
+                    det_ans = (
+                        f"Analysis of attached characterization image '{img_name}': The image has been received and verified. "
+                        f"Deterministic image processing mode is active (hosted Gemini 2.0 Flash vision is offline / unconfigured in backend environment). "
+                        f"Based on first-principles LMFP characterization benchmarks: if this represents an XRD diffractogram, olivine LMFP crystallizes in space group Pnma "
+                        f"with characteristic Bragg reflections at 2θ ~ 17.2° (200), 25.6° (101), 29.8° (210), and 35.6° (311). "
+                        f"If an electrochemical curve, typical Fe2+/Fe3+ flat discharge plateau occurs at ~3.45-3.50 V and Mn2+/Mn3+ plateau at ~4.05-4.10 V vs Li/Li+."
+                    )
+                    det_expl = (
+                        f"### 📷 Image Inspection (`{img_name}`)\n\n"
+                        f"• **Attached File**: `{img_name}`\n"
+                        f"• **Inspection Mode**: Deterministic Analytical Framework\n"
+                        f"• **Inference Note**: Automated computer-vision pixel curve digitization requires configuring `GEMINI_API_KEY` on Render.\n\n"
+                        f"### ⚛️ Grounded Benchmark Reference for Image Inquiry\n\n"
+                        f"In our 1,215 master literature records, phase-pure olivine LMFP exhibits negligible secondary peak intensity "
+                        f"(absence of impurity peaks such as Mn2O3 or Fe2O3 at 2θ ~ 33°). Cycling stability plots typically exhibit "
+                        f"a two-stage decay where initial capacity fade stems from surface electrolyte oxidation followed by Mn dissolution."
+                    )
+                    return CopilotResponseData(
+                        response=f"### 🔬 Characterization Image Inspection\n\n**Direct Answer**:\n{det_ans}\n\n{det_expl}",
+                        direct_answer=det_ans,
+                        explanation=det_expl,
+                        comparison_table=None,
+                        sourced_facts=[],
+                        engine_facts=[],
+                        citations=[
+                            CopilotCitation(
+                                paper_id=f"Attached Image: {img_name}",
+                                page_number=1,
+                                sample_label="Specimen",
+                                evidence_quote=f"Characterization inspection of '{img_name}'.",
+                            )
+                        ],
+                        conflicts_and_limitations="Deterministic mode active. Vision inference requires GEMINI_API_KEY.",
+                        inference_source="deterministic_image_inspection",
+                        context_state=dataclasses.asdict(context_state),
+                        intent_payload=dataclasses.asdict(self.classifier.classify_intent(effective_query)),
+                    )
 
         # Step 2: Scientific Intent Classification & Entity Extraction
         intent_payload = self.classifier.classify_intent(

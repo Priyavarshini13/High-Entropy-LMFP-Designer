@@ -10,6 +10,10 @@ export interface ChatMessage {
   timestamp: string;
   attached_image_url?: string;
   attached_image_name?: string;
+  attached_doc_id?: string;
+  attached_doc_name?: string;
+  attached_doc_type?: string;
+  attached_doc_pages?: number;
 }
 
 export interface ChatSession {

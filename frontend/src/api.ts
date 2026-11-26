@@ -573,6 +573,30 @@ export interface CopilotResponse {
   sample_profiles?: any[];
   attached_image_url?: string;
   attached_image_name?: string;
+  attached_doc_id?: string;
+  attached_doc_name?: string;
+}
+
+export interface UploadedCopilotDoc {
+  doc_id: string;
+  filename: string;
+  file_type: string;
+  doc_type: "paper" | "image";
+  total_pages: number;
+  page_count?: number;
+  file_size_bytes: number;
+  uploaded_at: string;
+  detected_entities?: {
+    dopants: string[];
+    formulas: string[];
+    capacities: string[];
+    c_rates: string[];
+    voltages: string[];
+    retentions: string[];
+  };
+  summary_preview: string;
+  image_url?: string;
+  session_id?: string;
 }
 
 export interface ExperimentImageRecord {
@@ -785,7 +809,10 @@ export const api = {
     currentComposition?: any,
     recentHistory?: any[],
     attachedImageUrl?: string,
-    attachedImageName?: string
+    attachedImageName?: string,
+    sessionId?: string,
+    attachedDocId?: string,
+    attachedDocName?: string
   ) =>
     request<CopilotResponse>("/api/copilot/chat", {
       method: "POST",
@@ -795,8 +822,48 @@ export const api = {
         recent_history: recentHistory,
         attached_image_url: attachedImageUrl,
         attached_image_name: attachedImageName,
+        session_id: sessionId,
+        attached_doc_id: attachedDocId,
+        attached_doc_name: attachedDocName,
       }),
     }),
+
+  uploadCopilotDocument: async (
+    file: File,
+    sessionId?: string
+  ): Promise<UploadedCopilotDoc> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (sessionId) formData.append("session_id", sessionId);
+
+    const token = typeof window !== "undefined" ? localStorage.getItem("ecmt_session_token") : null;
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+
+    const res = await fetch(`${API_BASE_URL}/api/copilot/upload`, {
+      method: "POST",
+      body: formData,
+      headers,
+    });
+    if (!res.ok) {
+      let errMsg = `Upload failed with status ${res.status}`;
+      try {
+        const errJson = await res.json();
+        if (errJson?.detail) errMsg = errJson.detail;
+      } catch {}
+      throw new Error(errMsg);
+    }
+    return res.json();
+  },
+
+  getCopilotDocuments: (sessionId: string) =>
+    request<UploadedCopilotDoc[]>(`/api/copilot/documents/${encodeURIComponent(sessionId)}`),
+
+  deleteCopilotDocument: (sessionId: string, docId: string) =>
+    request<{ status: string; deleted: boolean }>(
+      `/api/copilot/documents/${encodeURIComponent(sessionId)}/${encodeURIComponent(docId)}`,
+      { method: "DELETE" }
+    ),
 
   uploadImage: async (
     file: File,
