@@ -110,6 +110,12 @@ export interface ValidationResponse {
     }[];
     synthesis_parameters: Record<string, string>;
   };
+  parsed_constituents?: {
+    mn_ratio: number;
+    fe_ratio: number;
+    dopants: Dopant[];
+    user_li?: number;
+  };
 }
 
 export interface CandidateComposition {
@@ -684,11 +690,12 @@ export const api = {
   getAllowedDopants: () => request<any>("/api/materials/dopants"),
 
   validateComposition: (payload: {
-    mn_ratio: number;
-    fe_ratio: number;
-    dopants: Dopant[];
-    carbon_wt_percent: number;
-    cnt_wt_percent: number;
+    mn_ratio?: number;
+    fe_ratio?: number;
+    dopants?: Dopant[];
+    carbon_wt_percent?: number;
+    cnt_wt_percent?: number;
+    formula_string?: string;
   }) => request<ValidationResponse>("/api/materials/validate", {
     method: "POST",
     body: JSON.stringify(payload),

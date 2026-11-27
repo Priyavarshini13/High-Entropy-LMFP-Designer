@@ -39,6 +39,8 @@ interface Message {
   attached_image_url?: string;
   attached_image_name?: string;
   timestamp: string;
+  is_error?: boolean;
+  retry_query?: string;
 }
 
 interface CopilotChatViewProps {
@@ -46,7 +48,12 @@ interface CopilotChatViewProps {
 }
 
 export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) => {
-  const [activeTab, setActiveTab] = useState<"chat" | "discovery">("chat");
+  const [activeTab, setActiveTab] = useState<"chat" | "discovery">(() => {
+    if (typeof window !== "undefined" && (window.location.hash.includes("disc") || window.location.hash.includes("frontier"))) {
+      return "discovery";
+    }
+    return "chat";
+  });
 
   // Chat Session ID for document persistence
   const [sessionId] = useState<string>(
@@ -63,6 +70,28 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
   ]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [loadingStage, setLoadingStage] = useState<string>("Searching scientific sources…");
+  const [lastSubmittedQuery, setLastSubmittedQuery] = useState<string>("");
+
+  useEffect(() => {
+    if (!loading) {
+      setLoadingStage("Searching scientific sources…");
+      return;
+    }
+    const stages = [
+      "Searching scientific sources…",
+      "Retrieving relevant literature…",
+      "Analyzing retrieved evidence…",
+      "Synthesizing grounded response…",
+    ];
+    let idx = 0;
+    setLoadingStage(stages[0]);
+    const timer = setInterval(() => {
+      idx = (idx + 1) % stages.length;
+      setLoadingStage(stages[idx]);
+    }, 2800);
+    return () => clearInterval(timer);
+  }, [loading]);
 
   // Attachment & Upload State
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -257,6 +286,7 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
     };
 
     setMessages((prev) => [...prev, userMsg]);
+    setLastSubmittedQuery(actualQuery);
     if (!textToSend) setInput("");
 
     // Clear active attachment widget state (backend retains document in session)
@@ -300,7 +330,9 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
     } catch (err: any) {
       const errorMsg: Message = {
         sender: "copilot",
-        text: `Error connecting to Copilot service: ${err.message}`,
+        text: `Unable to complete research query: ${err.message || "Network or service error."}`,
+        is_error: true,
+        retry_query: actualQuery,
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
       setMessages((prev) => [...prev, errorMsg]);
@@ -687,6 +719,31 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                         )}
                       </div>
                     </div>
+                    {/* Error State with Retry Button */}
+                    {m.is_error && (
+                      <div style={{ marginTop: "10px", display: "flex", gap: "8px", alignItems: "center" }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleSendMessage(m.retry_query || lastSubmittedQuery)}
+                          disabled={loading}
+                          style={{
+                            fontSize: "11.5px",
+                            padding: "4px 12px",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "6px",
+                            borderColor: "#fca5a5",
+                            color: "#dc2626",
+                            background: "#fef2f2",
+                            fontWeight: 600,
+                          }}
+                        >
+                          <span>↻</span>
+                          <span>Retry Query</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <span style={{ fontSize: "10px", color: "var(--text-muted)", marginTop: "4px", marginInline: "6px" }}>
@@ -697,9 +754,26 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
             })}
 
             {loading && (
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "var(--text-secondary)", fontSize: "12px", padding: "8px" }}>
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "10px",
+                  padding: "10px 16px",
+                  borderRadius: "10px",
+                  background: "var(--bg-card)",
+                  border: "1px solid var(--border)",
+                  boxShadow: "0 2px 8px rgba(0,0,0,0.04)",
+                  width: "fit-content",
+                }}
+              >
                 <div className="spinner" style={{ width: 14, height: 14 }} />
-                <span>Searching literature corpus and synthesizing answer...</span>
+                <span style={{ fontSize: "12.5px", color: "var(--text-secondary)", fontWeight: 500 }}>
+                  {loadingStage}
+                </span>
+                <span style={{ fontSize: "11px", color: "var(--primary)", letterSpacing: "2px" }}>
+                  ●●●
+                </span>
               </div>
             )}
 

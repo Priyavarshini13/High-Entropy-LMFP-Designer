@@ -24,8 +24,7 @@ const routeToSectionId = (hash: string, pathname: string = "") => {
   if (!clean || clean === "ecmt" || clean === "ecmt ai" || clean === "ecmt-ai" || clean === "q" || clean === "dashboard" || clean === "overview") return "ECMT AI";
   if (clean === "projects") return "Projects";
   if (clean.includes("lit")) return "Literature Intelligence";
-  if (clean.includes("copilot") || clean.includes("chat")) return "Research Copilot";
-  if (clean.includes("disc") || clean.includes("frontier") || clean.includes("discovery")) return "Research Discovery";
+  if (clean.includes("copilot") || clean.includes("chat") || clean.includes("disc") || clean.includes("frontier") || clean.includes("discovery")) return "Research Copilot";
   if (clean.includes("doc")) return "Documentation";
   if (clean.includes("mat") || clean.includes("designer")) return "Materials Designer";
   if (clean.includes("pred")) return "Property Prediction";
@@ -401,15 +400,6 @@ function App() {
               >
                 <span>⌘</span>
                 <span>Experiments</span>
-              </button>
-              <button
-                type="button"
-                className={`nav-item ${active === "Research Discovery" ? "active" : ""}`}
-                style={{ fontSize: "12.5px", padding: "6px 10px" }}
-                onClick={() => navigateTo("Research Discovery")}
-              >
-                <span>🧭</span>
-                <span>Research Discovery</span>
               </button>
               <button
                 type="button"

@@ -4,15 +4,19 @@ Database Persistence Manager for HE-LMFP Laboratory Experiments.
 Supports dual-backend persistence:
 - LOCAL MODE (Default): SQLite local file database ('data/lab_experiments.db').
 - CLOUD MODE: PostgreSQL / Supabase shared database via 'DATABASE_URL' environment variable.
+  Includes automatic SQLite fallback if PostgreSQL is unreachable or times out.
 """
 
 import os
 import json
 import sqlite3
+import logging
 import pandas as pd
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 from .models import LabExperiment, ExperimentStatus
+
+logger = logging.getLogger("experiments.storage")
 
 DEFAULT_DB_PATH = os.path.join("data", "lab_experiments.db")
 
@@ -39,6 +43,7 @@ def get_database_mode_info(db_path: Optional[str] = None) -> Dict[str, Any]:
             "connection": "DATABASE_URL environment variable active",
             "is_local_sqlite": False
         }
+
     return {
         "mode": "LOCAL_MODE",
         "engine": "SQLite File Database",
@@ -50,12 +55,12 @@ def get_database_mode_info(db_path: Optional[str] = None) -> Dict[str, Any]:
 def _get_pg_connection(db_url: str):
     import psycopg2
     try:
-        # Ensure sslmode=require if not specified in URL
+        sep = "&" if "?" in db_url else "?"
+        if "connect_timeout" not in db_url:
+            db_url = f"{db_url}{sep}connect_timeout=3"
+            sep = "&"
         if "sslmode" not in db_url:
-            if "?" in db_url:
-                db_url += "&sslmode=require"
-            else:
-                db_url += "?sslmode=require"
+            db_url = f"{db_url}{sep}sslmode=require"
         return psycopg2.connect(db_url)
     except psycopg2.OperationalError as err:
         err_msg = str(err)
@@ -73,9 +78,6 @@ def _get_pg_connection(db_url: str):
             raise RuntimeError(
                 "Supabase PostgreSQL Connection Timeout Error:\n"
                 "TCP connection to the host timed out.\n"
-                "For Supabase Connection Pooler ('pooler.supabase.com'), verify:\n"
-                "  1. Port is set to 6543 (Session Mode) instead of 5432.\n"
-                "  2. Username uses the format 'postgres.[project_ref]' (e.g. postgres.zhbzuncrttvyvercutub).\n"
                 f"Original Driver Error: {err_msg}"
             ) from err
         raise
@@ -93,41 +95,45 @@ def init_db(db_path: Optional[str] = None):
     """Initialize database schema (SQLite or PostgreSQL) if missing."""
     db_url = os.environ.get("DATABASE_URL")
     if db_url:
-        conn = _get_pg_connection(db_url)
-        cursor = conn.cursor()
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS lab_experiments (
-            experiment_id VARCHAR(255) PRIMARY KEY,
-            sample_id VARCHAR(255) NOT NULL,
-            created_at VARCHAR(255) NOT NULL,
-            updated_at VARCHAR(255) NOT NULL,
-            operator VARCHAR(255),
-            batch_id VARCHAR(255),
-            status VARCHAR(100) NOT NULL,
-            generated_formula TEXT NOT NULL,
-            json_data TEXT NOT NULL
-        );
-        """)
-        conn.commit()
-        conn.close()
-    else:
-        conn = _get_sqlite_connection(db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS lab_experiments (
-            experiment_id TEXT PRIMARY KEY,
-            sample_id TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            operator TEXT,
-            batch_id TEXT,
-            status TEXT NOT NULL,
-            generated_formula TEXT NOT NULL,
-            json_data TEXT NOT NULL
-        );
-        """)
-        conn.commit()
-        conn.close()
+        try:
+            conn = _get_pg_connection(db_url)
+            cursor = conn.cursor()
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS lab_experiments (
+                experiment_id VARCHAR(255) PRIMARY KEY,
+                sample_id VARCHAR(255) NOT NULL,
+                created_at VARCHAR(255) NOT NULL,
+                updated_at VARCHAR(255) NOT NULL,
+                operator VARCHAR(255),
+                batch_id VARCHAR(255),
+                status VARCHAR(100) NOT NULL,
+                generated_formula TEXT NOT NULL,
+                json_data TEXT NOT NULL
+            );
+            """)
+            conn.commit()
+            conn.close()
+            return
+        except Exception as pg_exc:
+            logger.warning("PostgreSQL init_db unavailable (%s); falling back to SQLite.", pg_exc)
+
+    conn = _get_sqlite_connection(db_path)
+    cursor = conn.cursor()
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS lab_experiments (
+        experiment_id TEXT PRIMARY KEY,
+        sample_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        operator TEXT,
+        batch_id TEXT,
+        status TEXT NOT NULL,
+        generated_formula TEXT NOT NULL,
+        json_data TEXT NOT NULL
+    );
+    """)
+    conn.commit()
+    conn.close()
 
 
 def save_experiment(exp: LabExperiment, db_path: Optional[str] = None) -> str:
@@ -139,39 +145,43 @@ def save_experiment(exp: LabExperiment, db_path: Optional[str] = None) -> str:
 
     db_url = os.environ.get("DATABASE_URL")
     if db_url:
-        conn = _get_pg_connection(db_url)
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT INTO lab_experiments (
-            experiment_id, sample_id, created_at, updated_at, operator, batch_id, status, generated_formula, json_data
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (experiment_id) DO UPDATE SET
-            sample_id = EXCLUDED.sample_id,
-            updated_at = EXCLUDED.updated_at,
-            operator = EXCLUDED.operator,
-            batch_id = EXCLUDED.batch_id,
-            status = EXCLUDED.status,
-            generated_formula = EXCLUDED.generated_formula,
-            json_data = EXCLUDED.json_data;
-        """, (
-            exp.experiment_id, exp.sample_id, exp.created_at, exp.updated_at,
-            exp.operator, exp.batch_id, status_str, exp.generated_formula, json_str
-        ))
-        conn.commit()
-        conn.close()
-    else:
-        conn = _get_sqlite_connection(db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT OR REPLACE INTO lab_experiments (
-            experiment_id, sample_id, created_at, updated_at, operator, batch_id, status, generated_formula, json_data
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """, (
-            exp.experiment_id, exp.sample_id, exp.created_at, exp.updated_at,
-            exp.operator, exp.batch_id, status_str, exp.generated_formula, json_str
-        ))
-        conn.commit()
-        conn.close()
+        try:
+            conn = _get_pg_connection(db_url)
+            cursor = conn.cursor()
+            cursor.execute("""
+            INSERT INTO lab_experiments (
+                experiment_id, sample_id, created_at, updated_at, operator, batch_id, status, generated_formula, json_data
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (experiment_id) DO UPDATE SET
+                sample_id = EXCLUDED.sample_id,
+                updated_at = EXCLUDED.updated_at,
+                operator = EXCLUDED.operator,
+                batch_id = EXCLUDED.batch_id,
+                status = EXCLUDED.status,
+                generated_formula = EXCLUDED.generated_formula,
+                json_data = EXCLUDED.json_data;
+            """, (
+                exp.experiment_id, exp.sample_id, exp.created_at, exp.updated_at,
+                exp.operator, exp.batch_id, status_str, exp.generated_formula, json_str
+            ))
+            conn.commit()
+            conn.close()
+            return exp.experiment_id
+        except Exception as pg_exc:
+            logger.warning("PostgreSQL save_experiment unavailable (%s); falling back to SQLite.", pg_exc)
+
+    conn = _get_sqlite_connection(db_path)
+    cursor = conn.cursor()
+    cursor.execute("""
+    INSERT OR REPLACE INTO lab_experiments (
+        experiment_id, sample_id, created_at, updated_at, operator, batch_id, status, generated_formula, json_data
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+    """, (
+        exp.experiment_id, exp.sample_id, exp.created_at, exp.updated_at,
+        exp.operator, exp.batch_id, status_str, exp.generated_formula, json_str
+    ))
+    conn.commit()
+    conn.close()
 
     return exp.experiment_id
 
@@ -181,23 +191,27 @@ def load_experiment(experiment_id: str, db_path: Optional[str] = None) -> Option
     init_db(db_path)
     db_url = os.environ.get("DATABASE_URL")
     if db_url:
-        conn = _get_pg_connection(db_url)
-        cursor = conn.cursor()
-        cursor.execute("SELECT json_data FROM lab_experiments WHERE experiment_id = %s;", (experiment_id,))
-        row = cursor.fetchone()
-        conn.close()
-        if not row:
+        try:
+            conn = _get_pg_connection(db_url)
+            cursor = conn.cursor()
+            cursor.execute("SELECT json_data FROM lab_experiments WHERE experiment_id = %s;", (experiment_id,))
+            row = cursor.fetchone()
+            conn.close()
+            if row:
+                data_dict = json.loads(row[0])
+                return LabExperiment.from_dict(data_dict)
             return None
-        json_data = row[0]
-    else:
-        conn = _get_sqlite_connection(db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT json_data FROM lab_experiments WHERE experiment_id = ?;", (experiment_id,))
-        row = cursor.fetchone()
-        conn.close()
-        if not row:
-            return None
-        json_data = row["json_data"]
+        except Exception as pg_exc:
+            logger.warning("PostgreSQL load_experiment unavailable (%s); falling back to SQLite.", pg_exc)
+
+    conn = _get_sqlite_connection(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT json_data FROM lab_experiments WHERE experiment_id = ?;", (experiment_id,))
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return None
+    json_data = row["json_data"]
 
     data_dict = json.loads(json_data)
     return LabExperiment.from_dict(data_dict)
@@ -208,27 +222,30 @@ def list_experiments(db_path: Optional[str] = None) -> List[LabExperiment]:
     init_db(db_path)
     db_url = os.environ.get("DATABASE_URL")
     if db_url:
-        conn = _get_pg_connection(db_url)
-        cursor = conn.cursor()
-        cursor.execute("SELECT json_data FROM lab_experiments ORDER BY updated_at DESC;")
-        rows = cursor.fetchall()
-        conn.close()
-        experiments = []
-        for r in rows:
-            data_dict = json.loads(r[0])
-            experiments.append(LabExperiment.from_dict(data_dict))
-        return experiments
-    else:
-        conn = _get_sqlite_connection(db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT json_data FROM lab_experiments ORDER BY updated_at DESC;")
-        rows = cursor.fetchall()
-        conn.close()
-        experiments = []
-        for r in rows:
-            data_dict = json.loads(r["json_data"])
-            experiments.append(LabExperiment.from_dict(data_dict))
-        return experiments
+        try:
+            conn = _get_pg_connection(db_url)
+            cursor = conn.cursor()
+            cursor.execute("SELECT json_data FROM lab_experiments ORDER BY updated_at DESC;")
+            rows = cursor.fetchall()
+            conn.close()
+            experiments = []
+            for r in rows:
+                data_dict = json.loads(r[0])
+                experiments.append(LabExperiment.from_dict(data_dict))
+            return experiments
+        except Exception as pg_exc:
+            logger.warning("PostgreSQL list_experiments unavailable (%s); falling back to SQLite.", pg_exc)
+
+    conn = _get_sqlite_connection(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT json_data FROM lab_experiments ORDER BY updated_at DESC;")
+    rows = cursor.fetchall()
+    conn.close()
+    experiments = []
+    for r in rows:
+        data_dict = json.loads(r["json_data"])
+        experiments.append(LabExperiment.from_dict(data_dict))
+    return experiments
 
 
 def update_experiment(exp: LabExperiment, db_path: Optional[str] = None) -> str:
@@ -241,65 +258,46 @@ def delete_experiment(experiment_id: str, db_path: Optional[str] = None) -> bool
     init_db(db_path)
     db_url = os.environ.get("DATABASE_URL")
     if db_url:
-        conn = _get_pg_connection(db_url)
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM lab_experiments WHERE experiment_id = %s;", (experiment_id,))
-        deleted = cursor.rowcount > 0
-        conn.commit()
-        conn.close()
-        return deleted
-    else:
-        conn = _get_sqlite_connection(db_path)
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM lab_experiments WHERE experiment_id = ?;", (experiment_id,))
-        deleted = cursor.rowcount > 0
-        conn.commit()
-        conn.close()
-        return deleted
+        try:
+            conn = _get_pg_connection(db_url)
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM lab_experiments WHERE experiment_id = %s;", (experiment_id,))
+            deleted = cursor.rowcount > 0
+            conn.commit()
+            conn.close()
+            return deleted
+        except Exception as pg_exc:
+            logger.warning("PostgreSQL delete_experiment unavailable (%s); falling back to SQLite.", pg_exc)
+
+    conn = _get_sqlite_connection(db_path)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM lab_experiments WHERE experiment_id = ?;", (experiment_id,))
+    deleted = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+    return deleted
 
 
-def export_experiments_to_csv(output_path: str = os.path.join("data", "lab_experiments_export.csv"), db_path: Optional[str] = None) -> str:
-    """Export flattened overview of all experiments to CSV."""
+def export_experiments_to_csv(filepath: str, db_path: Optional[str] = None) -> str:
+    """Export all stored experiments to a CSV file."""
     experiments = list_experiments(db_path)
-    rows = []
-    for exp in experiments:
-        syn = exp.synthesis_data
-        char = exp.characterization_data
-        elec = exp.electrochemical_data
-        rows.append({
-            "Experiment_ID": exp.experiment_id,
-            "Sample_ID": exp.sample_id,
-            "Status": exp.status.value,
-            "Created_At": exp.created_at,
-            "Operator": exp.operator,
-            "Batch_ID": exp.batch_id,
-            "Generated_Formula": exp.generated_formula,
-            "Mn_Fraction": exp.mn_frac,
-            "Fe_Fraction": exp.fe_frac,
-            "Synthesis_Route": exp.synthesis_route,
-            "Precursor_Mass_g": syn.precursor_mass_g if syn else None,
-            "Calcination_Temp_C": syn.calcination_temp_c if syn else None,
-            "XRD_Phase_Purity_Pct": char.xrd_phase_purity_pct if char else None,
-            "BET_Surface_Area_m2g": char.bet_surface_area_m2g if char else None,
-            "Cap_0.1C_mAhg": elec.cap_0_1c if elec else None,
-            "Cap_1C_mAhg": elec.cap_1c if elec else None,
-            "ICE_Pct": elec.initial_coulombic_efficiency if elec else None,
-            "Retention_25C_Pct": elec.retention_25c_pct if elec else None,
-            "Retention_55C_Pct": elec.retention_55c_pct if elec else None,
-            "Retention_-20C_Pct": elec.retention_minus20c_pct if elec else None,
-            "Notes": exp.notes
-        })
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    df = pd.DataFrame(rows)
-    df.to_csv(output_path, index=False)
-    return output_path
+    records = [exp.to_flat_dict() for exp in experiments]
+    df = pd.DataFrame(records)
+    dir_name = os.path.dirname(filepath)
+    if dir_name:
+        os.makedirs(dir_name, exist_ok=True)
+    df.to_csv(filepath, index=False)
+    return filepath
 
 
-def export_experiments_to_json(output_path: str = os.path.join("data", "lab_experiments_export.json"), db_path: Optional[str] = None) -> str:
-    """Export complete JSON representation of all experiments."""
+def export_experiments_to_json(filepath: str, db_path: Optional[str] = None) -> str:
+    """Export all stored experiments to a JSON file."""
     experiments = list_experiments(db_path)
-    data_list = [exp.to_dict() for exp in experiments]
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(data_list, f, indent=2)
-    return output_path
+    records = [exp.to_dict() for exp in experiments]
+    dir_name = os.path.dirname(filepath)
+    if dir_name:
+        os.makedirs(dir_name, exist_ok=True)
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(records, f, indent=2)
+    return filepath
+

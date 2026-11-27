@@ -35,12 +35,13 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
     }
   })();
 
-  const isPrivileged = storedUser?.role === "researcher" || storedUser?.role === "admin";
   const isAdmin = storedUser?.role === "admin";
 
   const [experiments, setExperiments] = useState<ExperimentRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   // Database info & save confirmation banner
   const [dbInfo, setDbInfo] = useState<any>(null);
@@ -110,10 +111,6 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
   }, [initialCandidate]);
 
   const fetchExperiments = () => {
-    if (!isPrivileged) {
-      setLoading(false);
-      return;
-    }
     setLoading(true);
     api
       .getExperiments()
@@ -131,9 +128,6 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
   };
 
   const fetchDbInfo = () => {
-    if (!isPrivileged) {
-      return;
-    }
     api
       .getExperimentDatabaseInfo()
       .then((info) => setDbInfo(info))
@@ -149,13 +143,9 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
   };
 
   useEffect(() => {
-    if (!isPrivileged) {
-      setLoading(false);
-      return;
-    }
     fetchExperiments();
     fetchDbInfo();
-  }, [isPrivileged]);
+  }, []);
 
   const handleSelectExperiment = async (exp: ExperimentRecord) => {
     setSelectedExp(exp);
@@ -198,10 +188,6 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
 
   const handleUploadImageToExperiment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isPrivileged) {
-      alert("Insufficient permissions: Researcher access required to attach characterization images.");
-      return;
-    }
     if (!selectedExp || !attachFile) return;
     setUploadingImage(true);
     try {
@@ -227,10 +213,6 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
 
   const handleDeleteExpImage = async (imgUrl: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!isPrivileged) {
-      alert("Insufficient permissions: Researcher access required to delete characterization images.");
-      return;
-    }
     if (!selectedExp) return;
     if (!window.confirm("Remove this characterization image from the experiment record?")) return;
     try {
@@ -269,23 +251,34 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
 
   const handleCreateExperiment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isPrivileged) {
-      alert("Insufficient permissions: Researcher access required to log laboratory experiments.");
+    setFormError(null);
+
+    if (!sampleId.trim()) {
+      setFormError("Sample Identifier (Sample ID) is required.");
+      return;
+    }
+    if (!operator.trim()) {
+      setFormError("Operator / Researcher name is required.");
+      return;
+    }
+    if (!synthesisRoute.trim()) {
+      setFormError("Synthesis Route is required.");
       return;
     }
     if (!isM2Valid) {
-      alert(
-        `Chemical stoichiometry constraint violated: M2 site cation sum must equal 1.0000 ± 0.005.\nCurrent sum: Mn(${mnFrac}) + Fe(${feFrac}) + Dopants(${dopantSum.toFixed(4)}) = ${m2Sum.toFixed(4)}.`
+      setFormError(
+        `Chemical stoichiometry constraint violated: M2 site cation sum must equal 1.0000 ± 0.005. Current sum: Mn(${mnFrac}) + Fe(${feFrac}) + Dopants(${dopantSum.toFixed(4)}) = ${m2Sum.toFixed(4)}.`
       );
       return;
     }
 
+    setSaving(true);
     try {
       const payload: any = {
-        sample_id: sampleId,
-        operator: operator,
-        batch_id: batchId,
-        synthesis_route: synthesisRoute,
+        sample_id: sampleId.trim(),
+        operator: operator.trim(),
+        batch_id: batchId.trim(),
+        synthesis_route: synthesisRoute.trim(),
         mn_frac: mnFrac,
         fe_frac: feFrac,
         dopants: dopants.map((d) => ({
@@ -322,7 +315,7 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
       setSaveSuccessBanner({
         experimentId: res.experiment_id,
         sampleId: payload.sample_id,
-        message: res.message || "Experiment successfully saved to database.",
+        message: res.message || "Experiment successfully saved to SQLite database.",
         timestamp: new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: true }),
       });
       setShowForm(false);
@@ -330,7 +323,9 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
       fetchExperiments();
       fetchDbInfo();
     } catch (err: any) {
-      alert(`Failed to save experiment: ${err.message}`);
+      setFormError(err.message || "Failed to save experiment to database.");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -354,65 +349,6 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
           </button>
         </div>
       </section>
-
-      {!isPrivileged && (
-        <div
-          className="card"
-          style={{
-            marginBottom: 20,
-            padding: "20px 24px",
-            border: "1px solid #fed7aa",
-            background: "#fffbeb",
-            borderRadius: "10px",
-          }}
-        >
-          <div style={{ display: "flex", gap: "14px", alignItems: "flex-start" }}>
-            <span style={{ fontSize: "24px" }}>🔒</span>
-            <div style={{ flex: 1 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                <h3 style={{ margin: 0, fontSize: "15px", color: "#9a3412", fontWeight: 600 }}>
-                  ECMT Laboratory Access Restricted
-                </h3>
-                <span className="badge badge-amber">PUBLIC ACCESS MODE</span>
-              </div>
-              <p style={{ margin: "0 0 10px", fontSize: "13px", color: "#78350f", lineHeight: 1.5 }}>
-                Proprietary synthesis recipes, battery cell cycling curves, XRD micrograph attachments, and physical database
-                diagnostics require verified ECMT Researcher or Administrator credentials. You are currently viewing as{" "}
-                <strong>{storedUser?.fullName || "Guest Scientist"}</strong> ({storedUser?.role || "public_user"}).
-              </p>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                <span style={{ fontSize: "12px", fontWeight: 600, color: "#9a3412" }}>
-                  Explore Public Laboratory Features:
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => onNavigate?.("Materials Designer")}
-                  style={{ background: "#ffffff", borderColor: "#fcd34d", fontSize: "12px" }}
-                >
-                  ⚗ Design Candidate Compositions
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => onNavigate?.("Property Prediction")}
-                  style={{ background: "#ffffff", borderColor: "#fcd34d", fontSize: "12px" }}
-                >
-                  📊 Predict 0.1C/1C/5C Capacity
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => onNavigate?.("ECMT AI")}
-                  style={{ background: "#ffffff", borderColor: "#fcd34d", fontSize: "12px" }}
-                >
-                  ⚛ AI Research Copilot
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Database Connection & File Location Banner */}
       <div
@@ -459,14 +395,8 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
                 fontFamily: "JetBrains Mono, monospace",
               }}
             >
-              {isPrivileged ? (
-                <>
-                  File: <strong style={{ color: "var(--text-main)" }}>{dbInfo?.db_path || "data/lab_experiments.db"}</strong> · Table:{" "}
-                  <strong style={{ color: "var(--text-main)" }}>{dbInfo?.table_name || "lab_experiments"}</strong>
-                </>
-              ) : (
-                <span style={{ fontStyle: "italic" }}>Database file path and schema diagnostics restricted to ECMT researchers</span>
-              )}
+              File: <strong style={{ color: "var(--text-main)" }}>{dbInfo?.db_path || "data/lab_experiments.db"}</strong> · Table:{" "}
+              <strong style={{ color: "var(--text-main)" }}>{dbInfo?.table_name || "lab_experiments"}</strong>
             </div>
           </div>
         </div>
@@ -474,22 +404,20 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
           <div>
             <span style={{ color: "var(--text-muted)" }}>Saved Trials in DB: </span>
             <strong style={{ color: "var(--primary)", fontSize: "14px" }}>
-              {isPrivileged ? experiments.length : "—"}
+              {experiments.length}
             </strong>
           </div>
-          {isPrivileged && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                fetchExperiments();
-                fetchDbInfo();
-              }}
-              title="Refresh experiments from data/lab_experiments.db"
-            >
-              ↻ Refresh DB
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              fetchExperiments();
+              fetchDbInfo();
+            }}
+            title="Refresh experiments from data/lab_experiments.db"
+          >
+            ↻ Refresh DB
+          </button>
         </div>
       </div>
 
@@ -832,12 +760,29 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
               </div>
             </div>
 
+            {formError && (
+              <div
+                style={{
+                  background: "#fef2f2",
+                  border: "1px solid #fca5a5",
+                  color: "#b91c1c",
+                  padding: "8px 14px",
+                  borderRadius: "6px",
+                  fontSize: "12px",
+                  marginTop: 12,
+                  fontWeight: 500,
+                }}
+              >
+                {formError}
+              </div>
+            )}
+
             <div style={{ marginTop: 16, display: "flex", justifyContent: "flex-end", gap: 10 }}>
-              <button type="button" className="btn-secondary" onClick={() => setShowForm(false)}>
+              <button type="button" className="btn-secondary" onClick={() => setShowForm(false)} disabled={saving}>
                 Cancel
               </button>
-              <button type="submit" className="btn-primary" disabled={!isM2Valid}>
-                Save Experiment
+              <button type="submit" className="btn-primary" disabled={saving || !isM2Valid}>
+                {saving ? "Saving to Database..." : "Save Experiment"}
               </button>
             </div>
           </form>
@@ -845,7 +790,7 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
       )}
 
       {/* Onboarding & Empty State when 0 experiments and form is closed */}
-      {experiments.length === 0 && !showForm && isPrivileged && (
+      {experiments.length === 0 && !showForm && (
         <div
           className="card"
           style={{
@@ -974,16 +919,6 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
             </div>
           ) : error ? (
             <div className="error-banner">{error}</div>
-          ) : !isPrivileged ? (
-            <div className="empty-state" style={{ padding: "30px 20px", textAlign: "center" }}>
-              <span style={{ fontSize: "28px", display: "block", marginBottom: 8 }}>🔒</span>
-              <strong style={{ fontSize: "14px", color: "var(--text-main)", display: "block", marginBottom: 4 }}>
-                Private Lab Experiments
-              </strong>
-              <p style={{ color: "var(--text-muted)", fontSize: "13px", margin: "0 auto", maxWidth: "260px" }}>
-                Laboratory records and physical measurements are confidential to authorized ECMT researchers.
-              </p>
-            </div>
           ) : experiments.length === 0 ? (
             <div className="empty-state" style={{ padding: "30px 20px", textAlign: "center" }}>
               <p style={{ color: "var(--muted)", margin: "0 0 12px" }}>

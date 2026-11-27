@@ -166,6 +166,20 @@ class LabExperiment:
         }
         return d
 
+    def to_flat_dict(self) -> Dict[str, Any]:
+        d = self.to_dict()
+        flat = {k: v for k, v in d.items() if not isinstance(v, (dict, list))}
+        if self.synthesis_data:
+            for sk, sv in self.synthesis_data.to_dict().items():
+                flat[f"synthesis_{sk}"] = sv
+        if self.characterization_data:
+            for ck, cv in self.characterization_data.to_dict().items():
+                flat[f"characterization_{ck}"] = cv
+        if self.electrochemical_data:
+            for ek, ev in self.electrochemical_data.to_dict().items():
+                flat[f"electrochemical_{ek}"] = ev
+        return flat
+
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "LabExperiment":
         raw_status = data.get("status", "DESIGNED")

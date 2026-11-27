@@ -19,7 +19,7 @@ interface DashboardViewProps {
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
-  onNavigate: _onNavigate,
+  onNavigate,
   resetTrigger,
   activeSessionId,
   onSelectSession,
@@ -84,6 +84,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [uploadDocError, setUploadDocError] = useState<string | null>(null);
   const [enlargedImageUrl, setEnlargedImageUrl] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [loadingStage, setLoadingStage] = useState<string>("Searching scientific sources…");
+
+  useEffect(() => {
+    if (!loading) {
+      setLoadingStage("Searching scientific sources…");
+      return;
+    }
+    const stages = [
+      "Searching scientific sources…",
+      "Retrieving relevant literature…",
+      "Analyzing retrieved evidence…",
+      "Synthesizing grounded response…",
+    ];
+    let idx = 0;
+    setLoadingStage(stages[0]);
+    const timer = setInterval(() => {
+      idx = (idx + 1) % stages.length;
+      setLoadingStage(stages[idx]);
+    }, 2800);
+    return () => clearInterval(timer);
+  }, [loading]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const followUpFileInputRef = useRef<HTMLInputElement>(null);
@@ -428,8 +449,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         />
 
         <div className="novyte-q-center">
-          {/* Main Question Heading */}
-          <h1 className="novyte-q-title">What should ECMT AI work on?</h1>
+          {/* Main Title & Concise Purpose */}
+          <div style={{ textAlign: "center", marginBottom: "18px" }}>
+            <h1 className="novyte-q-title" style={{ margin: "0 0 6px", fontSize: "28px", letterSpacing: "-0.5px" }}>
+              HE-LMFP Designer & Research Studio
+            </h1>
+            <p style={{ margin: 0, fontSize: "14px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
+              High-entropy phospho-olivine cathode formulation, grounded literature intelligence, and ML property simulation.
+            </p>
+          </div>
 
           {/* Floating Document or Image Attachment Preview */}
           {(attachedFile || uploadingDoc || uploadDocError) && (
@@ -636,56 +664,134 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
-          {/* 3 Clean Suggested Tasks / Prompt Cards (Exact Novyte Q Layout) */}
-          <div className="novyte-q-suggestions">
+          {/* 5 Clean Core Workflow Cards */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+              gap: "10px",
+              width: "100%",
+              marginTop: "16px",
+            }}
+          >
+            {/* 1. Research Copilot */}
             <div
-              className="novyte-q-row"
-              onClick={() => handleSend("Compare Mg, Co, and Ti dopants in LMFP")}
+              className="card"
+              style={{
+                padding: "14px 16px",
+                cursor: "pointer",
+                transition: "all 0.15s ease",
+                border: "1px solid var(--border)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+                background: "var(--bg-card)",
+              }}
+              onClick={() => onNavigate?.("Research Copilot")}
             >
-              <div className="novyte-q-row-left">
-                <div className="novyte-q-icon-box" style={{ background: "rgba(37, 99, 235, 0.08)", borderColor: "rgba(37, 99, 235, 0.2)", color: "#2563eb" }}>🧪</div>
-                <div>
-                  <strong className="novyte-q-row-title">
-                    Compare Mg, Co, and Ti dopants in LMFP
-                  </strong>
-                  <span className="novyte-q-row-sub">Quick answer · condition parity comparison</span>
-                </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span style={{ fontSize: "17px" }}>💬</span>
+                <strong style={{ fontSize: "13px", color: "var(--text-main)" }}>Research Copilot</strong>
               </div>
-              <span className="novyte-q-chevron">&gt;</span>
+              <span style={{ fontSize: "11px", color: "var(--text-secondary)", lineHeight: 1.4 }}>
+                Literature inquiries, paper/image uploads & discovery frontiers.
+              </span>
             </div>
 
+            {/* 2. Chemistry Validation */}
             <div
-              className="novyte-q-row"
-              onClick={() => handleSend("Design a project for high-entropy LMFP with multi-cation stability")}
+              className="card"
+              style={{
+                padding: "14px 16px",
+                cursor: "pointer",
+                transition: "all 0.15s ease",
+                border: "1px solid var(--border)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+                background: "var(--bg-card)",
+              }}
+              onClick={() => onNavigate?.("Materials Designer")}
             >
-              <div className="novyte-q-row-left">
-                <div className="novyte-q-icon-box" style={{ background: "rgba(16, 185, 129, 0.08)", borderColor: "rgba(16, 185, 129, 0.2)", color: "#10b981" }}>⚛</div>
-                <div>
-                  <strong className="novyte-q-row-title">
-                    Design a project for high-entropy LMFP with multi-cation stability
-                  </strong>
-                  <span className="novyte-q-row-sub">ECMT AI drafts stages and predictive stability</span>
-                </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span style={{ fontSize: "17px", color: "#16a34a" }}>✓</span>
+                <strong style={{ fontSize: "13px", color: "var(--text-main)" }}>Chemistry Validation</strong>
               </div>
-              <span className="novyte-q-chevron">&gt;</span>
+              <span style={{ fontSize: "11px", color: "var(--text-secondary)", lineHeight: 1.4 }}>
+                Direct formula parsing, M2 site occupancy & electroneutrality checks.
+              </span>
             </div>
 
+            {/* 3. Materials Designer */}
             <div
-              className="novyte-q-row"
-              onClick={() => handleSend("Find routes and synthesis papers for spray-dried LMFP")}
+              className="card"
+              style={{
+                padding: "14px 16px",
+                cursor: "pointer",
+                transition: "all 0.15s ease",
+                border: "1px solid var(--border)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+                background: "var(--bg-card)",
+              }}
+              onClick={() => onNavigate?.("Materials Designer")}
             >
-              <div className="novyte-q-row-left">
-                <div className="novyte-q-icon-box" style={{ background: "rgba(124, 58, 237, 0.08)", borderColor: "rgba(124, 58, 237, 0.2)", color: "#7c3aed" }}>📖</div>
-                <div>
-                  <strong className="novyte-q-row-title">
-                    Find routes and synthesis papers for spray-dried LMFP
-                  </strong>
-                  <span className="novyte-q-row-sub">
-                    Documented routes, patents and samples in Literature
-                  </span>
-                </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span style={{ fontSize: "17px", color: "#7c3aed" }}>⚗</span>
+                <strong style={{ fontSize: "13px", color: "var(--text-main)" }}>Materials Designer</strong>
               </div>
-              <span className="novyte-q-chevron">&gt;</span>
+              <span style={{ fontSize: "11px", color: "var(--text-secondary)", lineHeight: 1.4 }}>
+                Stoichiometric sliders, 3–5 dopant selections, carbon & CNT coatings.
+              </span>
+            </div>
+
+            {/* 4. Property Prediction */}
+            <div
+              className="card"
+              style={{
+                padding: "14px 16px",
+                cursor: "pointer",
+                transition: "all 0.15s ease",
+                border: "1px solid var(--border)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+                background: "var(--bg-card)",
+              }}
+              onClick={() => onNavigate?.("Property Prediction")}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span style={{ fontSize: "17px", color: "#2563eb" }}>⌁</span>
+                <strong style={{ fontSize: "13px", color: "var(--text-main)" }}>Property Prediction</strong>
+              </div>
+              <span style={{ fontSize: "11px", color: "var(--text-secondary)", lineHeight: 1.4 }}>
+                Simulate 0.1C/1C/5C capacity, rate capability & 100-cycle retention.
+              </span>
+            </div>
+
+            {/* 5. Lab Experiments */}
+            <div
+              className="card"
+              style={{
+                padding: "14px 16px",
+                cursor: "pointer",
+                transition: "all 0.15s ease",
+                border: "1px solid var(--border)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+                background: "var(--bg-card)",
+              }}
+              onClick={() => onNavigate?.("Experiment Management")}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span style={{ fontSize: "17px", color: "#ea580c" }}>⌘</span>
+                <strong style={{ fontSize: "13px", color: "var(--text-main)" }}>Lab Experiments</strong>
+              </div>
+              <span style={{ fontSize: "11px", color: "var(--text-secondary)", lineHeight: 1.4 }}>
+                Track synthesis routes, XRD phase characterization & measurements.
+              </span>
             </div>
           </div>
 
@@ -1337,16 +1443,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div
             className="card"
             style={{
-              padding: "16px 20px",
-              display: "flex",
+              padding: "12px 18px",
+              display: "inline-flex",
               alignItems: "center",
-              gap: "12px",
-              color: "var(--text-muted)",
-              fontSize: "14px",
+              gap: "10px",
+              color: "var(--text-secondary)",
+              fontSize: "13px",
+              maxWidth: "420px",
+              borderRadius: "10px",
             }}
           >
-            <div className="spinner" style={{ width: "16px", height: "16px", borderWidth: "2px" }} />
-            <span>Retrieving grounded literature evidence and synthesizing scientific response...</span>
+            <div className="spinner" style={{ width: "14px", height: "14px", borderWidth: "2px" }} />
+            <span style={{ fontWeight: 500 }}>{loadingStage}</span>
+            <span style={{ fontSize: "10px", color: "var(--primary)", letterSpacing: "2px" }}>●●●</span>
           </div>
         )}
 

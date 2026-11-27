@@ -247,3 +247,51 @@ def generate_formula(
         s_si=s_si,
         gamma_f=gamma_f
     )
+
+
+def parse_lmfp_formula(formula_str: str) -> tuple:
+    """
+    Parse a phospho-olivine chemical formula into cation fractions.
+    Supports formulas like:
+    - LiMn0.7Fe0.24Mg0.06PO4
+    - Li0.98Mn0.70Fe0.20Mg0.04Ti0.03Al0.03PO4
+    - LiMn0.75Fe0.25PO4
+    - LiFePO4
+    Returns (success, mn_frac, fe_frac, dopants_list, li_frac, error_message).
+    """
+    import re
+    s = formula_str.strip().replace(" ", "")
+    if not ("PO4" in s or ("P" in s and "O4" in s)):
+        return False, 0.0, 0.0, [], 1.0, "Formula must be a phospho-olivine material containing the (PO4) anion framework."
+
+    prefix = re.sub(r"\(?PO4\)?.*$", "", s)
+    pattern = r"([A-Z][a-z]?)([\d\.]*)"
+    matches = re.findall(pattern, prefix)
+    if not matches:
+        return False, 0.0, 0.0, [], 1.0, "Could not extract cation components from formula."
+
+    li_frac = 1.0
+    mn_frac = 0.0
+    fe_frac = 0.0
+    dopants = []
+
+    for elem, sub in matches:
+        try:
+            val = float(sub) if sub else 1.0
+        except ValueError:
+            return False, 0.0, 0.0, [], 1.0, f"Invalid stoichiometric coefficient '{sub}' for element '{elem}'."
+        if elem == "Li":
+            li_frac = val
+        elif elem == "Mn":
+            mn_frac = val
+        elif elem == "Fe":
+            fe_frac = val
+        else:
+            default_ox = DOPANT_DATABASE.get(elem, {}).get("default_oxidation_state", 2)
+            dopants.append({"symbol": elem, "fraction": val, "oxidation_state": default_ox})
+
+    if mn_frac == 0.0 and fe_frac == 0.0:
+        return False, 0.0, 0.0, [], 1.0, "Formula must contain transition metal host cations (Mn and/or Fe)."
+
+    return True, mn_frac, fe_frac, dopants, li_frac, ""
+

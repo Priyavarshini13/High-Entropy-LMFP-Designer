@@ -52,7 +52,7 @@ from google.auth.transport import requests as google_requests
 # Core Chemistry
 from chemistry.dopants import get_allowed_dopants, get_dopant_info
 from chemistry.charge_balance import calculate_charge_balance
-from chemistry.formula import generate_formula
+from chemistry.formula import generate_formula, parse_lmfp_formula
 from chemistry.entropy import calculate_configurational_entropy
 from chemistry.capacity import calculate_capacity_metrics
 from chemistry.validation import validate_composition
@@ -299,8 +299,9 @@ class DopantInput(BaseModel):
 
 
 class CompositionValidationRequest(BaseModel):
-    mn_ratio: float = Field(0.65, ge=0.0, le=1.0)
-    fe_ratio: float = Field(0.26, ge=0.0, le=1.0)
+    formula_string: Optional[str] = None
+    mn_ratio: Optional[float] = Field(0.65, ge=0.0, le=1.0)
+    fe_ratio: Optional[float] = Field(0.26, ge=0.0, le=1.0)
     dopants: List[DopantInput] = Field(default_factory=list)
     carbon_wt_percent: float = Field(2.5, ge=0.0, le=10.0)
     cnt_wt_percent: float = Field(0.0, ge=0.0, le=5.0)
@@ -865,19 +866,88 @@ def get_dopants_reference():
 @app.post("/api/materials/validate")
 def validate_material_composition(req: CompositionValidationRequest):
     """Validate active LMFP composition against V1 deterministic chemistry engine."""
+    mn_ratio = req.mn_ratio if req.mn_ratio is not None else 0.65
+    fe_ratio = req.fe_ratio if req.fe_ratio is not None else 0.26
     dopants_dicts = [
         {"symbol": d.symbol, "fraction": d.fraction, "oxidation_state": d.oxidation_state or 2}
         for d in req.dopants
     ]
 
-    cb_res = calculate_charge_balance(req.mn_ratio, req.fe_ratio, dopants_dicts)
-    formula_res = generate_formula(cb_res.adjusted_li, req.mn_ratio, req.fe_ratio, dopants_dicts)
-    ent_res = calculate_configurational_entropy(req.mn_ratio, req.fe_ratio, dopants_dicts)
+    # If formula_string is provided, parse directly into constituents
+    if req.formula_string and req.formula_string.strip():
+        ok, parsed_mn, parsed_fe, parsed_dopants, parsed_li, err_msg = parse_lmfp_formula(req.formula_string)
+        if not ok:
+            return {
+                "formula": {
+                    "formula_string": req.formula_string,
+                    "formula_html": req.formula_string,
+                    "formula_latex": req.formula_string,
+                    "molar_mass": 0.0,
+                    "m2_occupancy": 0.0,
+                    "m2_occupancy_valid": False,
+                    "adjusted_li": 0.0,
+                    "li_vacancy_delta": 0.0,
+                    "charge_balanced": False,
+                },
+                "charge_balance": {
+                    "status": "INVALID",
+                    "total_positive_charge": 0.0,
+                    "total_negative_charge": 0.0,
+                    "net_charge": 0.0,
+                    "m2_cation_charge": 0.0,
+                    "compensation_strategy": "N/A",
+                    "li_compensation_reason": err_msg,
+                    "original_li": 0.0,
+                    "adjusted_li": 0.0,
+                    "li_vacancy_delta": 0.0,
+                    "is_charge_balanced": False,
+                    "m2_occupancy": 0.0,
+                    "m2_occupancy_valid": False,
+                    "error_message": err_msg,
+                },
+                "entropy": {
+                    "s_config": 0.0,
+                    "s_config_over_r": 0.0,
+                    "classification": "INVALID",
+                    "classification_label": "Invalid Composition",
+                    "is_provisional": False,
+                    "species_fractions": {},
+                },
+                "capacity": {
+                    "project_reference_theoretical": 0.0,
+                    "project_reference_practical": "N/A",
+                    "voltage_window": "N/A",
+                    "formula_calculated_capacity_metric": 0.0,
+                    "disclaimer": "Invalid composition cannot be evaluated.",
+                },
+                "validation": {
+                    "overall_status": "INVALID",
+                    "is_valid": False,
+                    "errors": [err_msg],
+                    "warnings": [],
+                    "info_messages": [],
+                    "details": [
+                        {
+                            "rule_id": "RULE_FORMULA_SYNTAX",
+                            "severity": "ERROR",
+                            "message": err_msg,
+                        }
+                    ],
+                    "synthesis_parameters": {},
+                },
+            }
+        mn_ratio = parsed_mn
+        fe_ratio = parsed_fe
+        dopants_dicts = parsed_dopants
+
+    cb_res = calculate_charge_balance(mn_ratio, fe_ratio, dopants_dicts)
+    formula_res = generate_formula(cb_res.adjusted_li, mn_ratio, fe_ratio, dopants_dicts)
+    ent_res = calculate_configurational_entropy(mn_ratio, fe_ratio, dopants_dicts)
     cap_res = calculate_capacity_metrics(cb_res.adjusted_li, formula_res.molar_mass)
 
     val_res = validate_composition(
-        mn_frac=req.mn_ratio,
-        fe_frac=req.fe_ratio,
+        mn_frac=mn_ratio,
+        fe_frac=fe_ratio,
         dopants=dopants_dicts,
         user_li=cb_res.user_li,
         is_charge_balanced=cb_res.is_balanced,
@@ -954,6 +1024,12 @@ def validate_material_composition(req: CompositionValidationRequest):
                 "calcination_duration_h": "Not specified by supervisor",
                 "atmosphere": "Not specified by supervisor",
             },
+        },
+        "parsed_constituents": {
+            "mn_ratio": round(mn_ratio, 4),
+            "fe_ratio": round(fe_ratio, 4),
+            "dopants": dopants_dicts,
+            "user_li": round(cb_res.user_li, 4),
         },
     }
 
@@ -1680,9 +1756,9 @@ def generate_verification_matrix(req: MatrixGenerateRequest):
 # ---------------------------------------------------------------------------
 @app.get("/api/experiments")
 def get_all_experiments(
-    current_user: Dict[str, Any] = Depends(require_researcher_user),
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
 ):
-    """List recorded laboratory experiments (researchers and admins only)."""
+    """List recorded laboratory experiments (authenticated researchers and guest users)."""
     try:
         exps = list_experiments()
         return [e.to_dict() for e in exps]
@@ -1692,9 +1768,9 @@ def get_all_experiments(
 
 @app.get("/api/experiments/database-info")
 def get_experiments_database_info(
-    current_user: Dict[str, Any] = Depends(require_researcher_user),
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
 ):
-    """Return database file path, storage mode, and total recorded experiments count (researchers and admins only)."""
+    """Return database file path, storage mode, and total recorded experiments count."""
     info = get_database_mode_info()
     exps = list_experiments()
     return {
@@ -1709,9 +1785,9 @@ def get_experiments_database_info(
 @app.get("/api/experiments/{experiment_id}")
 def get_single_experiment(
     experiment_id: str,
-    current_user: Dict[str, Any] = Depends(require_researcher_user),
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
 ):
-    """Retrieve single lab experiment record (researchers and admins only)."""
+    """Retrieve single lab experiment record."""
     exp = load_experiment(experiment_id)
     if not exp:
         raise HTTPException(status_code=404, detail=f"Experiment '{experiment_id}' not found.")
@@ -1738,7 +1814,7 @@ def delete_single_experiment(
 @app.post("/api/experiments")
 def create_or_update_experiment(
     req: ExperimentCreateRequest,
-    current_user: Dict[str, Any] = Depends(require_authorized_user),
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
 ):
     """Record or update a laboratory experiment with synthesis parameters and measurements."""
     import uuid
@@ -1874,7 +1950,7 @@ def create_or_update_experiment(
 async def upload_research_image(
     file: UploadFile = File(...),
     category: str = Form("copilot"),
-    current_user: Dict[str, Any] = Depends(require_authorized_user),
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
 ):
     """
     Upload and persistently store a characterization image (XRD pattern, SEM, TEM, morphology, etc.).
@@ -1925,7 +2001,7 @@ async def upload_experiment_characterization_image(
     experiment_id: str = Form(...),
     image_type: str = Form("SEM Micrograph"),
     notes: Optional[str] = Form(""),
-    current_user: Dict[str, Any] = Depends(require_authorized_user),
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
 ):
     """
     Upload an XRD image, SEM/TEM micrograph, or electrode photo, associate it with
