@@ -26,6 +26,7 @@ from copilot.llm_client import (
 )
 from copilot.models import (
     ConversationContextState,
+    CopilotCitation,
     CopilotResponseData,
     EvidenceSufficiencyReport,
     RetrievalMatch,
