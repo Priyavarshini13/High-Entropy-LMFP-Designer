@@ -364,8 +364,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      e.stopPropagation();
       handleSend();
     }
   };
@@ -546,6 +547,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               autoFocus
             />
             <button
+              type="button"
               className="novyte-q-arrow-btn"
               onClick={() => handleSend()}
               title="Submit research inquiry to ECMT AI"
@@ -1466,6 +1468,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             disabled={loading}
           />
           <button
+            type="button"
             className="novyte-q-arrow-btn"
             onClick={() => handleSend()}
             disabled={loading || uploadingDoc}

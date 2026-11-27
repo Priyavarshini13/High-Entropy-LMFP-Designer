@@ -229,7 +229,7 @@ export const ResearchDiscoveryView: React.FC<ResearchDiscoveryViewProps> = ({ on
 
       {/* Global Filter & Preset Topics Bar */}
       <div className="card" style={{ marginBottom: "16px", padding: "14px 18px" }}>
-        <form onSubmit={handleSearchSubmit} style={{ display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap" }}>
           <span style={{ fontWeight: 600, fontSize: "12px", color: "#475569" }}>TOPIC PRESETS:</span>
           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", flex: 1 }}>
             {topicPresets.map((p, idx) => (
@@ -251,14 +251,25 @@ export const ResearchDiscoveryView: React.FC<ResearchDiscoveryViewProps> = ({ on
               placeholder="Search custom topic or element (e.g. Ti, sulfate, 55°C)..."
               value={topicQuery}
               onChange={(e) => setTopicQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleSearchSubmit(e);
+                }
+              }}
               className="input-field"
               style={{ width: "240px", padding: "6px 10px", fontSize: "12px" }}
             />
-            <button type="submit" className="btn btn-primary btn-sm">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleSearchSubmit}
+            >
               Search
             </button>
           </div>
-        </form>
+        </div>
       </div>
 
       {/* Notifications & Error Alerts */}

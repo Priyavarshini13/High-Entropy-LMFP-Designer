@@ -814,12 +814,9 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
             </div>
           )}
 
-          {/* Question Input Form with Attachment Button & Drag-and-Drop */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleSendMessage();
-            }}
+          {/* Question Input Container with Attachment Button & Drag-and-Drop */}
+          <div
+            className="chat-input-row"
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
@@ -862,19 +859,31 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
               }
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleSendMessage();
+                }
+              }}
               disabled={loading || uploading}
               style={{ flex: 1, padding: "8px 12px", fontSize: "13px" }}
             />
             <button
-              type="submit"
+              type="button"
               className="btn btn-primary"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                handleSendMessage();
+              }}
               disabled={loading || uploading || (!input.trim() && !uploadedDoc)}
               style={{ padding: "8px 18px", fontWeight: 600, display: "flex", alignItems: "center", gap: "6px" }}
             >
               <span>Send</span>
               <span>➔</span>
             </button>
-          </form>
+          </div>
         </div>
       )}
 
@@ -892,6 +901,13 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                 placeholder="Filter by research question or element (e.g. Mg, Ti, 55°C)..."
                 value={discoveryQuery}
                 onChange={(e) => setDiscoveryQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    loadDiscoveryData(discoveryQuery);
+                  }
+                }}
                 style={{ flex: 1, padding: "6px 10px", fontSize: "12px" }}
               />
               <button
