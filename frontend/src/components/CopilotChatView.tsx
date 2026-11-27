@@ -309,6 +309,63 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
     }
   };
 
+  const handleSendToDesigner = (m: Message) => {
+    let formula = "LiMn0.7Fe0.24Mg0.06PO4";
+    if (m.citations && m.citations.length > 0 && m.citations[0].sample_label && m.citations[0].sample_label.includes("Li")) {
+      formula = m.citations[0].sample_label;
+    } else if (m.comparison_table && m.comparison_table.length > 0 && m.comparison_table[0].composition && m.comparison_table[0].composition.includes("Li")) {
+      formula = m.comparison_table[0].composition;
+    } else {
+      const match = m.text.match(/Li[A-Za-z0-9\._\(\)]+PO4/);
+      if (match) formula = match[0];
+    }
+
+    try {
+      sessionStorage.setItem(
+        "ecmt_shared_candidate",
+        JSON.stringify({
+          name: "Paper Candidate",
+          formula_string: formula,
+          mn_ratio: 0.7,
+          fe_ratio: 0.24,
+          dopants: [{ element: "Mg", molar_ratio: 0.06 }],
+        })
+      );
+      window.dispatchEvent(new CustomEvent("ecmt_candidate_selected", { detail: { formula_string: formula } }));
+    } catch {}
+
+    if (onNavigate) {
+      onNavigate("Materials Designer");
+    }
+  };
+
+  const renderFormattedText = (text: string) => {
+    if (!text) return null;
+    const lines = text.split("\n");
+    return lines.map((line, lIdx) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("### ")) {
+        return (
+          <h4 key={lIdx} style={{ fontSize: "13px", fontWeight: 700, margin: "10px 0 4px", color: "var(--text-main)" }}>
+            {trimmed.replace(/^###\s*/, "")}
+          </h4>
+        );
+      }
+      if (trimmed.startsWith("• ")) {
+        return (
+          <div key={lIdx} style={{ marginLeft: "8px", marginBottom: "3px", color: "var(--text-secondary)" }}>
+            {trimmed}
+          </div>
+        );
+      }
+      return (
+        <div key={lIdx} style={{ minHeight: trimmed ? "auto" : "6px", marginBottom: "2px" }}>
+          {line}
+        </div>
+      );
+    });
+  };
+
   return (
     <div className="view-container">
       {/* Hidden File Input */}
@@ -494,8 +551,8 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                     )}
 
                     {/* Main Text */}
-                    <div style={{ fontSize: "13.5px", lineHeight: "1.55", whiteSpace: "pre-line" }}>
-                      {m.text}
+                    <div style={{ fontSize: "13.5px", lineHeight: "1.55" }}>
+                      {!isUser ? renderFormattedText(m.text) : <span style={{ whiteSpace: "pre-line" }}>{m.text}</span>}
                     </div>
 
                     {/* Multi-Paper Comparison Table if available */}
@@ -513,24 +570,24 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                         >
                           EVIDENCE COMPARISON
                         </div>
-                        <table className="data-table" style={{ fontSize: "11px", width: "100%" }}>
+                        <table className="data-table" style={{ fontSize: "11.5px", width: "100%", color: "#0f172a" }}>
                           <thead>
-                            <tr>
-                              <th>Paper</th>
-                              <th>Composition</th>
-                              <th>0.1C</th>
-                              <th>2C / 5C</th>
-                              <th>Retention</th>
+                            <tr style={{ background: "var(--bg-subtle)" }}>
+                              <th style={{ color: "#0f172a" }}>Paper</th>
+                              <th style={{ color: "#0f172a" }}>Composition</th>
+                              <th style={{ color: "#0f172a" }}>0.1C</th>
+                              <th style={{ color: "#0f172a" }}>2C / 5C</th>
+                              <th style={{ color: "#0f172a" }}>Retention</th>
                             </tr>
                           </thead>
                           <tbody>
                             {m.comparison_table.map((row, rIdx) => (
                               <tr key={rIdx}>
-                                <td><strong>{row.paper_id}</strong></td>
-                                <td><code>{row.composition}</code></td>
-                                <td>{row.capacity_0_1c}</td>
-                                <td>{row.capacity_5c || row.capacity_1c || "—"}</td>
-                                <td>{row.retention}</td>
+                                <td style={{ color: "#0f172a" }}><strong>{row.paper_id}</strong></td>
+                                <td style={{ color: "#0f172a" }}><code>{row.composition}</code></td>
+                                <td style={{ color: "#0f172a", fontWeight: 600 }}>{row.capacity_0_1c}</td>
+                                <td style={{ color: "#0f172a", fontWeight: 600 }}>{row.capacity_5c || row.capacity_1c || "—"}</td>
+                                <td style={{ color: "#0f172a", fontWeight: 600 }}>{row.retention}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -572,7 +629,7 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                             type="button"
                             className="btn btn-secondary btn-sm"
                             style={{ fontSize: "10.5px", padding: "3px 8px" }}
-                            onClick={() => onNavigate("Materials Designer")}
+                            onClick={() => handleSendToDesigner(m)}
                           >
                             ⚗ Send to Designer
                           </button>

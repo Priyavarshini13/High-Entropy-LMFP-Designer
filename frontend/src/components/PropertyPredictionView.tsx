@@ -449,11 +449,11 @@ export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({
                     {evalData.models ? (
                       evalData.models.map((m: any, idx: number) => (
                         <tr key={idx}>
-                          <td><strong>{m.label}</strong></td>
-                          <td>{m.sample_count}</td>
-                          <td>{m.metrics.mae?.toFixed(2)}</td>
-                          <td>{m.metrics.rmse?.toFixed(2)}</td>
-                          <td>{m.metrics.r2?.toFixed(3)}</td>
+                          <td><strong>{m.label || m.target_key}</strong></td>
+                          <td>{m.sample_count || m.samples || "—"}</td>
+                          <td>{m.metrics?.mae != null ? m.metrics.mae.toFixed(2) : (m.mae != null ? m.mae.toFixed(2) : "—")}</td>
+                          <td>{m.metrics?.rmse != null ? m.metrics.rmse.toFixed(2) : (m.rmse != null ? m.rmse.toFixed(2) : "—")}</td>
+                          <td>{m.metrics?.r2 != null ? m.metrics.r2.toFixed(3) : (m.r2 != null ? m.r2.toFixed(3) : "—")}</td>
                         </tr>
                       ))
                     ) : (
