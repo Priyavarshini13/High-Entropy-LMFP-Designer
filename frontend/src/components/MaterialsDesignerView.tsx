@@ -774,7 +774,11 @@ export const MaterialsDesignerView: React.FC<MaterialsDesignerViewProps> = ({
                     </div>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
                       <span style={{ color: "var(--text-muted)" }}>Total Anion Charge:</span>
-                      <code>-{validation.charge_balance.total_negative_charge.toFixed(3)}</code>
+                      <code>
+                        {validation.charge_balance.total_negative_charge < 0
+                          ? validation.charge_balance.total_negative_charge.toFixed(3)
+                          : `-${validation.charge_balance.total_negative_charge.toFixed(3)}`}
+                      </code>
                     </div>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
                       <span style={{ color: "var(--text-muted)" }}>Compensation Strategy:</span>

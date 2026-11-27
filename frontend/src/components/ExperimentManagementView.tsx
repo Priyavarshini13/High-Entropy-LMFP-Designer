@@ -630,8 +630,8 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
                   </select>
                   <input
                     type="number"
-                    step="0.005"
-                    min="0.001"
+                    step="any"
+                    min="0"
                     max="0.10"
                     placeholder="Fraction (e.g. 0.02)"
                     value={dopantFractionInput}
@@ -667,8 +667,8 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
                         <span>(+{d.oxidation_state}):</span>
                         <input
                           type="number"
-                          step="0.005"
-                          min="0.001"
+                          step="any"
+                          min="0"
                           max="0.10"
                           value={d.fraction}
                           onChange={(e) => handleUpdateDopantFraction(d.symbol, parseFloat(e.target.value) || 0)}
