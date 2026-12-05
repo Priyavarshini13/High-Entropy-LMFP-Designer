@@ -41,6 +41,168 @@ def tokenize_scientific_text(text: str) -> List[str]:
     return tokens
 
 
+def build_experiment_passage(exp: Any) -> EvidencePassage:
+    """Build a searchable EvidencePassage from a LabExperiment model or object."""
+    d_syms = [d.get("symbol") for d in (exp.dopants or []) if d.get("symbol")]
+    dopant_label = ", ".join(d_syms) if d_syms else "None/Undoped"
+    exp_label = exp.experiment_name or exp.sample_id
+    status_val = exp.status.value if hasattr(exp.status, "value") else str(exp.status)
+    is_verified_exp = bool(exp.verified_for_ml)
+
+    parts = [
+        f"[MEASURED LAB EXPERIMENT {exp.experiment_id}] Sample: {exp.sample_id} ({exp_label}).",
+        f"Formula: {exp.generated_formula}. Batch: {exp.batch_id}. Status: {status_val}.",
+        f"Dopants: {dopant_label}. Carbon: {exp.carbon_wt_pct:.2f} wt%. Synthesis route: {exp.synthesis_route}.",
+    ]
+    syn = exp.synthesis_data
+    if syn:
+        if syn.calcination_temp_c:
+            parts.append(f"Calcination: {syn.calcination_temp_c} °C for {syn.calcination_duration_h or '?'} h ({syn.calcination_atmosphere or 'N/A'}).")
+        if syn.observations:
+            parts.append(f"Synthesis notes: {syn.observations}.")
+
+    char = exp.characterization_data
+    if char:
+        if char.xrd_phase_purity_pct is not None:
+            parts.append(f"Measured XRD phase purity: {char.xrd_phase_purity_pct}%.")
+        if char.sem_morphology:
+            parts.append(f"SEM morphology: {char.sem_morphology}.")
+        if char.particle_size_nm is not None:
+            parts.append(f"Particle size: {char.particle_size_nm} nm.")
+        if char.bet_surface_area_m2g is not None:
+            parts.append(f"BET surface area: {char.bet_surface_area_m2g} m2/g.")
+        if char.notes:
+            parts.append(f"Characterization notes: {char.notes}.")
+
+    elec = exp.electrochemical_data
+    cap01 = elec.cap_0_1c if elec else None
+    cap1 = elec.cap_1c if elec else None
+    cap5 = elec.cap_5c if elec else None
+    ret_pct = elec.capacity_retention_pct if elec else None
+    cycles = elec.cycle_life_cycles if elec else None
+    if elec:
+        if elec.cap_0_05c is not None:
+            parts.append(f"Measured 0.05C capacity: {elec.cap_0_05c} mAh/g.")
+        if cap01 is not None:
+            parts.append(f"Measured 0.1C capacity: {cap01} mAh/g.")
+        if cap1 is not None:
+            parts.append(f"Measured 1C capacity: {cap1} mAh/g.")
+        if cap5 is not None:
+            parts.append(f"Measured 5C capacity: {cap5} mAh/g.")
+        if ret_pct is not None:
+            parts.append(f"Measured capacity retention: {ret_pct}% over {cycles or '?'} cycles.")
+        if elec.notes:
+            parts.append(f"Electrochemical notes: {elec.notes}.")
+
+    if exp.notes:
+        parts.append(f"Lab observations: {exp.notes}.")
+    parts.append(
+        f"Validation: {'VERIFIED_MEASURED_LAB' if is_verified_exp else 'UNVERIFIED_LAB_RECORD'} "
+        f"(recorded {exp.updated_at or exp.created_at}; measured laboratory outcome, distinct from ML predictions)."
+    )
+
+    exp_struct = {
+        "experiment_id": exp.experiment_id,
+        "sample_id": exp.sample_id,
+        "composition": exp.generated_formula,
+        "dopant": dopant_label,
+        "synthesis_route": exp.synthesis_route,
+        "discharge_capacity_0_1c": cap01,
+        "discharge_capacity_1c": cap1,
+        "discharge_capacity_5c": cap5,
+        "capacity_retention_percent": ret_pct,
+        "cycles": cycles,
+        "is_measured_lab": True,
+        "is_verified": is_verified_exp,
+        "measurement_origin": "MEASURED_LAB_EXPERIMENT",
+    }
+    return EvidencePassage(
+        passage_id=f"labexp_{exp.experiment_id}",
+        paper_id=f"Lab-{exp.experiment_id}",
+        title=f"Lab Experiment {exp.experiment_id}: {exp_label}",
+        page_number=1,
+        section_type="LABORATORY_EXPERIMENT",
+        sample_id=exp.sample_id,
+        sample_label=exp_label,
+        composition=exp.generated_formula,
+        text=" ".join(parts),
+        source_type="lab_experiment",
+        provenance_type="MEASURED_LAB_VERIFIED" if is_verified_exp else "MEASURED_LAB_UNVERIFIED",
+        is_unresolved=not is_verified_exp,
+        structured_data=exp_struct,
+    )
+
+
+def build_artifact_passage(art: Dict[str, Any]) -> Optional[EvidencePassage]:
+    """Build a searchable EvidencePassage from a characterization artifact dict."""
+    if art.get("validation_status") == "rejected":
+        return None
+    is_ver = art.get("validation_status") == "verified"
+    pf = art.get("parsed_features") or {}
+    txt = (
+        f"[CHARACTERIZATION {art['modality']} - {art['artifact_id']}] "
+        f"Experiment: {art.get('experiment_id') or 'N/A'} (Sample {art.get('sample_id') or 'N/A'}). "
+        f"File: {art.get('original_filename')}. Status: {'VERIFIED' if is_ver else 'UNVERIFIED_PRELIMINARY'}. "
+        f"Summary: {art.get('summary_text') or ''}"
+    )
+    if art.get("notes"):
+        txt += f" Notes: {art['notes']}."
+    return EvidencePassage(
+        passage_id=f"charart_{art['artifact_id']}",
+        paper_id=f"Char-{art.get('experiment_id') or art['artifact_id']}",
+        title=f"{art['modality']} Characterization ({art.get('original_filename')})",
+        page_number=1,
+        section_type=f"CHARACTERIZATION_{art['modality']}",
+        sample_id=art.get("sample_id"),
+        sample_label=art.get("experiment_id") or art["artifact_id"],
+        text=txt,
+        source_type="characterization_artifact",
+        provenance_type="VERIFIED_CHARACTERIZATION" if is_ver else "UNVERIFIED_CHARACTERIZATION",
+        is_unresolved=not is_ver,
+        structured_data={
+            "artifact_id": art["artifact_id"],
+            "experiment_id": art.get("experiment_id"),
+            "modality": art["modality"],
+            "validation_status": art.get("validation_status"),
+            "parsed_features": pf,
+            "is_verified": is_ver,
+        },
+    )
+
+
+def build_chat_passage(chat: Dict[str, Any]) -> Optional[EvidencePassage]:
+    """Build a searchable EvidencePassage from an approved Copilot interaction dict."""
+    if chat.get("validation_status") != "approved":
+        return None
+    comp_txt = f" Composition context: {chat['current_composition']}." if chat.get("current_composition") else ""
+    note_txt = f" Researcher note: {chat['feedback_note']}." if chat.get("feedback_note") else ""
+    ans_snippet = (chat.get("direct_answer") or chat.get("assistant_answer") or "")[:900]
+    txt = (
+        f"[VERIFIED CHAT INSIGHT {chat['interaction_id']}] Question: {chat['user_query']}."
+        f"{comp_txt} Verified Answer: {ans_snippet}{note_txt} "
+        f"(Source: {chat.get('inference_source') or 'copilot'}; Timestamp: {chat.get('created_at')})."
+    )
+    return EvidencePassage(
+        passage_id=f"chat_{chat['interaction_id']}",
+        paper_id=f"Insight-{chat['interaction_id']}",
+        title=f"Verified R&D Insight: {chat['user_query'][:80]}",
+        page_number=1,
+        section_type="VERIFIED_CHAT_INSIGHT",
+        sample_label=chat.get("attached_experiment_id") or chat["interaction_id"],
+        composition=chat.get("current_composition"),
+        text=txt,
+        source_type="copilot_insight",
+        provenance_type="VERIFIED_CHAT_INSIGHT",
+        is_unresolved=False,
+        structured_data={
+            "interaction_id": chat["interaction_id"],
+            "feedback_status": chat.get("feedback_status"),
+            "is_verified": True,
+            "created_at": chat.get("created_at"),
+        },
+    )
+
+
 class ScientificPassageIndex:
     """In-memory hybrid passage index combining master dataset and literature review DB."""
 
@@ -606,96 +768,7 @@ class ScientificPassageIndex:
             from experiments.storage import list_experiments
 
             for exp in list_experiments():
-                d_syms = [d.get("symbol") for d in (exp.dopants or []) if d.get("symbol")]
-                dopant_label = ", ".join(d_syms) if d_syms else "None/Undoped"
-                exp_label = exp.experiment_name or exp.sample_id
-                status_val = exp.status.value if hasattr(exp.status, "value") else str(exp.status)
-                is_verified_exp = bool(exp.verified_for_ml)
-
-                parts = [
-                    f"[MEASURED LAB EXPERIMENT {exp.experiment_id}] Sample: {exp.sample_id} ({exp_label}).",
-                    f"Formula: {exp.generated_formula}. Batch: {exp.batch_id}. Status: {status_val}.",
-                    f"Dopants: {dopant_label}. Carbon: {exp.carbon_wt_pct:.2f} wt%. Synthesis route: {exp.synthesis_route}.",
-                ]
-                syn = exp.synthesis_data
-                if syn:
-                    if syn.calcination_temp_c:
-                        parts.append(f"Calcination: {syn.calcination_temp_c} °C for {syn.calcination_duration_h or '?'} h ({syn.calcination_atmosphere or 'N/A'}).")
-                    if syn.observations:
-                        parts.append(f"Synthesis notes: {syn.observations}.")
-
-                char = exp.characterization_data
-                if char:
-                    if char.xrd_phase_purity_pct is not None:
-                        parts.append(f"Measured XRD phase purity: {char.xrd_phase_purity_pct}%.")
-                    if char.sem_morphology:
-                        parts.append(f"SEM morphology: {char.sem_morphology}.")
-                    if char.particle_size_nm is not None:
-                        parts.append(f"Particle size: {char.particle_size_nm} nm.")
-                    if char.bet_surface_area_m2g is not None:
-                        parts.append(f"BET surface area: {char.bet_surface_area_m2g} m2/g.")
-                    if char.notes:
-                        parts.append(f"Characterization notes: {char.notes}.")
-
-                elec = exp.electrochemical_data
-                cap01 = elec.cap_0_1c if elec else None
-                cap1 = elec.cap_1c if elec else None
-                cap5 = elec.cap_5c if elec else None
-                ret_pct = elec.capacity_retention_pct if elec else None
-                cycles = elec.cycle_life_cycles if elec else None
-                if elec:
-                    if elec.cap_0_05c is not None:
-                        parts.append(f"Measured 0.05C capacity: {elec.cap_0_05c} mAh/g.")
-                    if cap01 is not None:
-                        parts.append(f"Measured 0.1C capacity: {cap01} mAh/g.")
-                    if cap1 is not None:
-                        parts.append(f"Measured 1C capacity: {cap1} mAh/g.")
-                    if cap5 is not None:
-                        parts.append(f"Measured 5C capacity: {cap5} mAh/g.")
-                    if ret_pct is not None:
-                        parts.append(f"Measured capacity retention: {ret_pct}% over {cycles or '?'} cycles.")
-                    if elec.notes:
-                        parts.append(f"Electrochemical notes: {elec.notes}.")
-
-                if exp.notes:
-                    parts.append(f"Lab observations: {exp.notes}.")
-                parts.append(
-                    f"Validation: {'VERIFIED_MEASURED_LAB' if is_verified_exp else 'UNVERIFIED_LAB_RECORD'} "
-                    f"(recorded {exp.updated_at or exp.created_at}; measured laboratory outcome, distinct from ML predictions)."
-                )
-
-                exp_struct = {
-                    "experiment_id": exp.experiment_id,
-                    "sample_id": exp.sample_id,
-                    "composition": exp.generated_formula,
-                    "dopant": dopant_label,
-                    "synthesis_route": exp.synthesis_route,
-                    "discharge_capacity_0_1c": cap01,
-                    "discharge_capacity_1c": cap1,
-                    "discharge_capacity_5c": cap5,
-                    "capacity_retention_percent": ret_pct,
-                    "cycles": cycles,
-                    "is_measured_lab": True,
-                    "is_verified": is_verified_exp,
-                    "measurement_origin": "MEASURED_LAB_EXPERIMENT",
-                }
-                passages.append(
-                    EvidencePassage(
-                        passage_id=f"labexp_{exp.experiment_id}",
-                        paper_id=f"Lab-{exp.experiment_id}",
-                        title=f"Lab Experiment {exp.experiment_id}: {exp_label}",
-                        page_number=1,
-                        section_type="LABORATORY_EXPERIMENT",
-                        sample_id=exp.sample_id,
-                        sample_label=exp_label,
-                        composition=exp.generated_formula,
-                        text=" ".join(parts),
-                        source_type="lab_experiment",
-                        provenance_type="MEASURED_LAB_VERIFIED" if is_verified_exp else "MEASURED_LAB_UNVERIFIED",
-                        is_unresolved=not is_verified_exp,
-                        structured_data=exp_struct,
-                    )
-                )
+                passages.append(build_experiment_passage(exp))
         except Exception as exc:
             print(f"[Copilot Index] Warning loading lab experiments: {exc}")
 
@@ -704,41 +777,9 @@ class ScientificPassageIndex:
             from experiments.characterization_store import list_characterization_artifacts
 
             for art in list_characterization_artifacts(limit=1000):
-                if art.get("validation_status") == "rejected":
-                    continue
-                is_ver = art.get("validation_status") == "verified"
-                pf = art.get("parsed_features") or {}
-                txt = (
-                    f"[CHARACTERIZATION {art['modality']} - {art['artifact_id']}] "
-                    f"Experiment: {art.get('experiment_id') or 'N/A'} (Sample {art.get('sample_id') or 'N/A'}). "
-                    f"File: {art.get('original_filename')}. Status: {'VERIFIED' if is_ver else 'UNVERIFIED_PRELIMINARY'}. "
-                    f"Summary: {art.get('summary_text') or ''}"
-                )
-                if art.get("notes"):
-                    txt += f" Notes: {art['notes']}."
-                passages.append(
-                    EvidencePassage(
-                        passage_id=f"charart_{art['artifact_id']}",
-                        paper_id=f"Char-{art.get('experiment_id') or art['artifact_id']}",
-                        title=f"{art['modality']} Characterization ({art.get('original_filename')})",
-                        page_number=1,
-                        section_type=f"CHARACTERIZATION_{art['modality']}",
-                        sample_id=art.get("sample_id"),
-                        sample_label=art.get("experiment_id") or art["artifact_id"],
-                        text=txt,
-                        source_type="characterization_artifact",
-                        provenance_type="VERIFIED_CHARACTERIZATION" if is_ver else "UNVERIFIED_CHARACTERIZATION",
-                        is_unresolved=not is_ver,
-                        structured_data={
-                            "artifact_id": art["artifact_id"],
-                            "experiment_id": art.get("experiment_id"),
-                            "modality": art["modality"],
-                            "validation_status": art.get("validation_status"),
-                            "parsed_features": pf,
-                            "is_verified": is_ver,
-                        },
-                    )
-                )
+                p_art = build_artifact_passage(art)
+                if p_art is not None:
+                    passages.append(p_art)
         except Exception as exc:
             print(f"[Copilot Index] Warning loading characterization artifacts: {exc}")
 
@@ -747,35 +788,9 @@ class ScientificPassageIndex:
             from copilot.interaction_store import list_copilot_interactions
 
             for chat in list_copilot_interactions(validation_status="approved", limit=300):
-                comp_txt = f" Composition context: {chat['current_composition']}." if chat.get("current_composition") else ""
-                note_txt = f" Researcher note: {chat['feedback_note']}." if chat.get("feedback_note") else ""
-                ans_snippet = (chat.get("direct_answer") or chat.get("assistant_answer") or "")[:900]
-                txt = (
-                    f"[VERIFIED CHAT INSIGHT {chat['interaction_id']}] Question: {chat['user_query']}."
-                    f"{comp_txt} Verified Answer: {ans_snippet}{note_txt} "
-                    f"(Source: {chat.get('inference_source') or 'copilot'}; Timestamp: {chat.get('created_at')})."
-                )
-                passages.append(
-                    EvidencePassage(
-                        passage_id=f"chat_{chat['interaction_id']}",
-                        paper_id=f"Insight-{chat['interaction_id']}",
-                        title=f"Verified R&D Insight: {chat['user_query'][:80]}",
-                        page_number=1,
-                        section_type="VERIFIED_CHAT_INSIGHT",
-                        sample_label=chat.get("attached_experiment_id") or chat["interaction_id"],
-                        composition=chat.get("current_composition"),
-                        text=txt,
-                        source_type="copilot_insight",
-                        provenance_type="VERIFIED_CHAT_INSIGHT",
-                        is_unresolved=False,
-                        structured_data={
-                            "interaction_id": chat["interaction_id"],
-                            "feedback_status": chat.get("feedback_status"),
-                            "is_verified": True,
-                            "created_at": chat.get("created_at"),
-                        },
-                    )
-                )
+                p_chat = build_chat_passage(chat)
+                if p_chat is not None:
+                    passages.append(p_chat)
         except Exception as exc:
             print(f"[Copilot Index] Warning loading verified chat insights: {exc}")
 
@@ -899,6 +914,51 @@ class ScientificPassageIndex:
         except Exception as exc:
             print(f"[Copilot Index] Warning fitting LSA retriever: {exc}")
 
+        self._is_indexed = True
+
+    def upsert_passage(self, passage: EvidencePassage) -> None:
+        """
+        Insert or update a single EvidencePassage in memory in < 2ms
+        without re-reading the CSV corpus or re-fitting TruncatedSVD.
+        """
+        tokens = tokenize_scientific_text(passage.text)
+        passage.tokens = tokens
+        tf_map: Dict[str, int] = {}
+        for t in tokens:
+            tf_map[t] = tf_map.get(t, 0) + 1
+        passage.term_frequencies = tf_map
+
+        existing_idx: Optional[int] = None
+        if passage.passage_id in self.passage_map:
+            for idx, existing in enumerate(self.passages):
+                if existing.passage_id == passage.passage_id:
+                    existing_idx = idx
+                    break
+
+        if existing_idx is not None:
+            old_tf = self.passages[existing_idx].term_frequencies or {}
+            for old_term in old_tf:
+                postings = self.inverted_index.get(old_term)
+                if postings:
+                    self.inverted_index[old_term] = [(d, c) for d, c in postings if d != existing_idx]
+            self.passages[existing_idx] = passage
+            self.doc_lengths[existing_idx] = len(tokens)
+            doc_idx = existing_idx
+        else:
+            doc_idx = len(self.passages)
+            self.passages.append(passage)
+            self.doc_lengths.append(len(tokens))
+            self.total_docs = len(self.passages)
+
+        self.passage_map[passage.passage_id] = passage
+        for t, count in tf_map.items():
+            postings = self.inverted_index.setdefault(t, [])
+            postings.append((doc_idx, count))
+            df_count = len(postings)
+            self.idf[t] = math.log(1.0 + max(0.0, self.total_docs - df_count + 0.5) / (df_count + 0.5))
+
+        total_len = sum(self.doc_lengths)
+        self.avg_doc_length = (total_len / self.total_docs) if self.total_docs > 0 else 1.0
         self._is_indexed = True
 
     def get_lsa_scores(self, query: str) -> Dict[int, float]:

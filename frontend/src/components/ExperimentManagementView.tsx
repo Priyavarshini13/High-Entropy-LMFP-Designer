@@ -303,19 +303,28 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
       .getExperimentDatabaseInfo()
       .then((info) => setDbInfo(info))
       .catch(() => {
-        setDbInfo({
-          mode: "LOCAL_MODE",
-          engine: "SQLite File Database",
-          db_filename: "lab_experiments.db",
-          table_name: "lab_experiments",
-          sqlite_db_abs_path: "data/lab_experiments.db",
-        });
+        setDbInfo((prev: any) =>
+          prev && prev.cloud_connected
+            ? prev
+            : {
+                mode: "CONNECTING",
+                engine: "Waking Cloud Database...",
+                db_filename: "lab_experiments.db",
+                table_name: "lab_experiments",
+                sqlite_db_abs_path: "Connecting to backend...",
+                cloud_connected: false,
+              }
+        );
       });
   };
 
   useEffect(() => {
     fetchExperiments();
     fetchDbInfo();
+    const wakeRetry = setTimeout(() => {
+      fetchDbInfo();
+    }, 5500);
+    return () => clearTimeout(wakeRetry);
   }, []);
 
   const handleSelectExperiment = async (exp: ExperimentRecord) => {

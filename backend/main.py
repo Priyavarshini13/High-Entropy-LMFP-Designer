@@ -1513,8 +1513,10 @@ def verify_experiment_for_ml_training(
             verified_by=current_user.get("email", "researcher"),
         )
         try:
-            from copilot.engine import reload_copilot_index
-            reload_copilot_index()
+            from copilot.engine import index_live_experiment
+            exp_obj = load_experiment(experiment_id)
+            if exp_obj:
+                index_live_experiment(exp_obj)
         except Exception:
             pass
         return res
@@ -1681,8 +1683,8 @@ def update_literature_review(
     try:
         update_review(review_id=review_id, record=req.record, status=req.status)
         try:
-            from copilot.engine import reload_copilot_index
-            reload_copilot_index()
+            from copilot.engine import schedule_copilot_index_reload
+            schedule_copilot_index_reload()
         except Exception as exc:
             print(f"[Copilot Index Reload] Warning: {exc}")
         return {"review_id": review_id, "status": req.status, "message": "Review updated successfully."}
@@ -1757,8 +1759,8 @@ def extract_pdf(
 
     if saved_ids:
         try:
-            from copilot.engine import reload_copilot_index
-            reload_copilot_index()
+            from copilot.engine import schedule_copilot_index_reload
+            schedule_copilot_index_reload()
         except Exception as exc:
             print(f"[Copilot Index Reload] Warning: {exc}")
 
@@ -1999,8 +2001,8 @@ def submit_copilot_feedback(
 
     if updated.get("validation_status") == "approved":
         try:
-            from copilot.engine import reload_copilot_index
-            reload_copilot_index()
+            from copilot.engine import index_live_chat_insight
+            index_live_chat_insight(updated)
         except Exception:
             pass
 
@@ -2626,8 +2628,8 @@ def create_or_update_experiment(
             except Exception as sync_exc:
                 ml_sync_status = {"status": "skipped", "reason": str(sync_exc)}
         try:
-            from copilot.engine import reload_copilot_index
-            reload_copilot_index()
+            from copilot.engine import index_live_experiment
+            index_live_experiment(exp)
         except Exception:
             pass
         return {
@@ -2791,11 +2793,13 @@ async def upload_experiment_characterization_image(
             exp.characterization_images = []
         exp.characterization_images.append(image_record)
         save_experiment(exp)
-        try:
-            from copilot.engine import reload_copilot_index
-            reload_copilot_index()
-        except Exception:
-            pass
+    try:
+        from copilot.engine import index_live_artifact, index_live_experiment
+        index_live_artifact(artifact_rec)
+        if exp:
+            index_live_experiment(exp)
+    except Exception:
+        pass
 
     return {
         "status": "success",
@@ -2926,11 +2930,13 @@ async def upload_experiment_characterization_file(
             exp.characterization_files = []
         exp.characterization_files.append(file_record)
         save_experiment(exp)
-        try:
-            from copilot.engine import reload_copilot_index
-            reload_copilot_index()
-        except Exception:
-            pass
+    try:
+        from copilot.engine import index_live_artifact, index_live_experiment
+        index_live_artifact(artifact_rec)
+        if exp:
+            index_live_experiment(exp)
+    except Exception:
+        pass
 
     return {
         "status": "success",
@@ -2973,8 +2979,8 @@ def verify_experiment_characterization_artifact(
         raise HTTPException(status_code=404, detail=f"Characterization artifact '{artifact_id}' not found.")
 
     try:
-        from copilot.engine import reload_copilot_index
-        reload_copilot_index()
+        from copilot.engine import index_live_artifact
+        index_live_artifact(updated)
     except Exception:
         pass
     return {"status": "success", "artifact": updated}

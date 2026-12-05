@@ -67,16 +67,41 @@ def get_database_mode_info(db_path: Optional[str] = None) -> Dict[str, Any]:
     }
 
 
+_EXP_PG_POOL_CACHE: Dict[str, Any] = {}
+_EXP_PG_POOL_LOCK = None
+
+
+def _build_pg_dsn(db_url: str) -> str:
+    sep = "&" if "?" in db_url else "?"
+    if "connect_timeout" not in db_url:
+        db_url = f"{db_url}{sep}connect_timeout=5"
+        sep = "&"
+    if "sslmode" not in db_url:
+        db_url = f"{db_url}{sep}sslmode=require"
+    return db_url
+
+
 def _get_pg_connection(db_url: str):
     import psycopg2
+    from psycopg2.pool import ThreadedConnectionPool
+    import threading
+
+    global _EXP_PG_POOL_LOCK
+    if _EXP_PG_POOL_LOCK is None:
+        _EXP_PG_POOL_LOCK = threading.Lock()
+    dsn = _build_pg_dsn(db_url.strip())
     try:
-        sep = "&" if "?" in db_url else "?"
-        if "connect_timeout" not in db_url:
-            db_url = f"{db_url}{sep}connect_timeout=3"
-            sep = "&"
-        if "sslmode" not in db_url:
-            db_url = f"{db_url}{sep}sslmode=require"
-        return psycopg2.connect(db_url)
+        with _EXP_PG_POOL_LOCK:
+            pool = _EXP_PG_POOL_CACHE.get(dsn)
+            if pool is None or getattr(pool, "closed", False):
+                pool = ThreadedConnectionPool(minconn=1, maxconn=4, dsn=dsn)
+                _EXP_PG_POOL_CACHE[dsn] = pool
+        conn = pool.getconn()
+        if getattr(conn, "closed", 0):
+            pool.putconn(conn, close=True)
+            conn = pool.getconn()
+        conn._ecmt_pool = pool  # type: ignore[attr-defined]
+        return conn
     except psycopg2.OperationalError as err:
         err_msg = str(err)
         if "could not translate host name" in err_msg or "Name or service not known" in err_msg:
@@ -96,6 +121,19 @@ def _get_pg_connection(db_url: str):
                 f"Original Driver Error: {err_msg}"
             ) from err
         raise
+
+
+def _release_pg_connection(conn, failed: bool = False) -> None:
+    pool = getattr(conn, "_ecmt_pool", None)
+    if pool is not None:
+        try:
+            if failed:
+                conn.rollback()
+        except Exception:
+            pass
+        pool.putconn(conn, close=failed or bool(getattr(conn, "closed", 0)))
+    else:
+        conn.close()
 
 
 def _get_sqlite_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
@@ -134,7 +172,7 @@ def init_db(db_path: Optional[str] = None):
             );
             """)
             conn.commit()
-            conn.close()
+            _release_pg_connection(conn)
             _EXP_INIT_CACHE.add(cache_key)
             return
         except Exception as pg_exc:
@@ -189,7 +227,7 @@ def save_experiment(exp: LabExperiment, db_path: Optional[str] = None) -> str:
                 exp.operator, exp.batch_id, status_str, exp.generated_formula, json_str
             ))
             conn.commit()
-            conn.close()
+            _release_pg_connection(conn)
             return exp.experiment_id
         except Exception as pg_exc:
             logger.warning("PostgreSQL save_experiment unavailable (%s); falling back to SQLite.", pg_exc)
@@ -220,7 +258,7 @@ def load_experiment(experiment_id: str, db_path: Optional[str] = None) -> Option
             cursor = conn.cursor()
             cursor.execute("SELECT json_data FROM lab_experiments WHERE experiment_id = %s;", (experiment_id,))
             row = cursor.fetchone()
-            conn.close()
+            _release_pg_connection(conn)
             if row:
                 data_dict = json.loads(row[0])
                 return LabExperiment.from_dict(data_dict)
@@ -251,7 +289,7 @@ def list_experiments(db_path: Optional[str] = None) -> List[LabExperiment]:
             cursor = conn.cursor()
             cursor.execute("SELECT json_data FROM lab_experiments ORDER BY updated_at DESC;")
             rows = cursor.fetchall()
-            conn.close()
+            _release_pg_connection(conn)
             experiments = []
             for r in rows:
                 data_dict = json.loads(r[0])
@@ -288,7 +326,7 @@ def delete_experiment(experiment_id: str, db_path: Optional[str] = None) -> bool
             cursor.execute("DELETE FROM lab_experiments WHERE experiment_id = %s;", (experiment_id,))
             deleted = cursor.rowcount > 0
             conn.commit()
-            conn.close()
+            _release_pg_connection(conn)
             return deleted
         except Exception as pg_exc:
             logger.warning("PostgreSQL delete_experiment unavailable (%s); falling back to SQLite.", pg_exc)

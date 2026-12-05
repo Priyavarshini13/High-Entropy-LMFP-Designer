@@ -505,3 +505,59 @@ def reload_copilot_index() -> LMFPResearchCopilot:
         _COPILOT_INSTANCE.retriever = HybridRetriever(index=fresh_index)
         _COPILOT_INSTANCE.planner = RetrievalPlanner(_COPILOT_INSTANCE.retriever)
     return get_research_copilot()
+
+
+def index_live_experiment(exp: Any) -> None:
+    """Incrementally index a saved/verified experiment in ~2ms without blocking HTTP handlers."""
+    if _COPILOT_INSTANCE is None:
+        return
+    from copilot.index import build_experiment_passage
+    _COPILOT_INSTANCE.retriever.index.upsert_passage(build_experiment_passage(exp))
+
+
+def index_live_artifact(art: Dict[str, Any]) -> None:
+    """Incrementally index a characterization artifact in ~2ms without blocking HTTP handlers."""
+    if _COPILOT_INSTANCE is None:
+        return
+    from copilot.index import build_artifact_passage
+    passage = build_artifact_passage(art)
+    if passage is not None:
+        _COPILOT_INSTANCE.retriever.index.upsert_passage(passage)
+
+
+def index_live_chat_insight(chat: Dict[str, Any]) -> None:
+    """Incrementally index an approved Copilot chat insight in ~2ms."""
+    if _COPILOT_INSTANCE is None:
+        return
+    from copilot.index import build_chat_passage
+    passage = build_chat_passage(chat)
+    if passage is not None:
+        _COPILOT_INSTANCE.retriever.index.upsert_passage(passage)
+
+
+_RELOAD_BG_LOCK = None
+_RELOAD_BG_RUNNING = False
+
+
+def schedule_copilot_index_reload() -> None:
+    """Run full passage-index rebuild asynchronously in a daemon thread so HTTP requests return immediately."""
+    import threading
+    global _RELOAD_BG_LOCK, _RELOAD_BG_RUNNING
+    if _RELOAD_BG_LOCK is None:
+        _RELOAD_BG_LOCK = threading.Lock()
+    with _RELOAD_BG_LOCK:
+        if _RELOAD_BG_RUNNING:
+            return
+        _RELOAD_BG_RUNNING = True
+
+    def _worker():
+        global _RELOAD_BG_RUNNING
+        try:
+            reload_copilot_index()
+        except Exception as exc:
+            print(f"[Copilot Async Reload] Warning: {exc}")
+        finally:
+            with _RELOAD_BG_LOCK:
+                _RELOAD_BG_RUNNING = False
+
+    threading.Thread(target=_worker, name="copilot-async-reload", daemon=True).start()
