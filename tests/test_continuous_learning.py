@@ -68,6 +68,10 @@ def _isolate_versions_dir(tmp_path, monkeypatch):
     iso_versions = tmp_path / "versions"
     monkeypatch.setattr("models.ml.registry.VERSIONS_DIR", iso_versions)
     monkeypatch.setattr("models.ml.continuous_learning.VERSIONS_DIR", iso_versions)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_KEY", raising=False)
 
 
 def _make_record(idx: int, group_key: str, cap01: float = 152.0, cap5: float | None = 104.0):

@@ -1056,13 +1056,13 @@ a:hover {
   width: 100%;
   border-collapse: collapse;
   font-size: 14.5px;
-  color: #e2e8f0;
+  color: var(--text-main);
 }
 
 .data-table th {
-  background-color: rgba(15, 23, 42, 0.9);
-  color: #94a3b8;
-  font-weight: 600;
+  background-color: var(--bg-subtle, #f8fafc);
+  color: var(--text-secondary, #334155);
+  font-weight: 700;
   font-size: 12px;
   letter-spacing: 0.5px;
   text-transform: uppercase;
@@ -1075,11 +1075,12 @@ a:hover {
 .data-table td {
   padding: 13px 14px;
   border-bottom: 1px solid var(--border);
+  color: var(--text-main);
   vertical-align: middle;
 }
 
 .data-table tr:hover td {
-  background-color: rgba(255, 255, 255, 0.03);
+  background-color: var(--bg-hover, #f1f5f9);
 }
 
 /* Form Inputs */

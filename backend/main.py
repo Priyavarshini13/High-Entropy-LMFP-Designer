@@ -101,6 +101,7 @@ from models.ml.registry import (
 from models.ml.storage import (
     ActiveRetrainingConflictError,
     MLPersistenceError,
+    get_ml_persistence_info,
     get_retraining_run,
     list_training_records,
     log_prediction,
@@ -1351,8 +1352,7 @@ def get_ml_storage_health():
     """Verify private ecmt-uploads bucket accessibility and database persistence mode."""
     storage_health = verify_ml_storage_ready()
     try:
-        dash = get_continuous_learning_dashboard()
-        persistence = dash.get("persistence", {})
+        persistence = get_ml_persistence_info()
     except Exception as exc:
         persistence = {"mode": "ERROR", "error": str(exc)}
     return {

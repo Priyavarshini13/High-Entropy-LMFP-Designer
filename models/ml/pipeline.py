@@ -47,10 +47,15 @@ from models.ml.storage import (
 
 _PIPELINE_THREAD_LOCK = threading.Lock()
 _SCHEDULER_STARTED = False
+_PIPELINE_INIT_CACHE: set[str] = set()
 
 
 def init_pipeline_db(db_path: Optional[str] = None) -> None:
     init_ml_db(db_path)
+    pg_url = os.environ.get("DATABASE_URL", "").strip()
+    cache_key = ("pg:" + pg_url) if (pg_url and not db_path) else ("sqlite:" + str(db_path or "default"))
+    if cache_key in _PIPELINE_INIT_CACHE:
+        return
     with _db_cursor(db_path) as (cur, dialect):
         bool_type = "BOOLEAN" if dialect == "pg" else "INTEGER"
         bool_false = "FALSE" if dialect == "pg" else "0"
@@ -76,6 +81,7 @@ def init_pipeline_db(db_path: Optional[str] = None) -> None:
             )
             """
         )
+    _PIPELINE_INIT_CACHE.add(cache_key)
 
 
 def _row_to_pipeline_run(row: Any) -> Dict[str, Any]:

@@ -28,6 +28,22 @@ def _resolve_db_path(db_path: Optional[str] = None) -> str:
     return os.environ.get("LAB_EXPERIMENTS_DB_PATH") or DEFAULT_DB_PATH
 
 
+def _should_use_postgres(db_path: Optional[str] = None) -> bool:
+    """Use PostgreSQL when DATABASE_URL is configured, unless an explicit local SQLite override is provided in dev/tests."""
+    db_url = os.environ.get("DATABASE_URL")
+    if not db_url:
+        return False
+    is_prod = (
+        str(os.environ.get("RENDER", "")).strip().lower() in ("1", "true", "yes")
+        or bool(str(os.environ.get("RENDER_SERVICE_ID", "")).strip())
+        or str(os.environ.get("ECMT_ENV", "")).strip().lower() in ("production", "prod")
+        or str(os.environ.get("REQUIRE_POSTGRES", "")).strip().lower() in ("1", "true", "yes")
+    )
+    if not is_prod and (db_path is not None or os.environ.get("LAB_EXPERIMENTS_DB_PATH")):
+        return False
+    return True
+
+
 def get_database_mode_info(db_path: Optional[str] = None) -> Dict[str, Any]:
     """
     Return database connection mode details.
@@ -35,8 +51,7 @@ def get_database_mode_info(db_path: Optional[str] = None) -> Dict[str, Any]:
     LOCAL MODE: Default SQLite file database ('data/lab_experiments.db').
     CLOUD MODE: External PostgreSQL/Supabase database via DATABASE_URL environment variable.
     """
-    db_url = os.environ.get("DATABASE_URL")
-    if db_url:
+    if _should_use_postgres(db_path):
         return {
             "mode": "CLOUD_MODE",
             "engine": "PostgreSQL / Supabase",
@@ -91,10 +106,17 @@ def _get_sqlite_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
     return conn
 
 
+_EXP_INIT_CACHE: set = set()
+
+
 def init_db(db_path: Optional[str] = None):
     """Initialize database schema (SQLite or PostgreSQL) if missing."""
-    db_url = os.environ.get("DATABASE_URL")
-    if db_url:
+    use_pg = _should_use_postgres(db_path)
+    cache_key = ("pg:" + (os.environ.get("DATABASE_URL") or "")) if use_pg else ("sqlite:" + str(_resolve_db_path(db_path)))
+    if cache_key in _EXP_INIT_CACHE:
+        return
+    if use_pg:
+        db_url = os.environ.get("DATABASE_URL", "")
         try:
             conn = _get_pg_connection(db_url)
             cursor = conn.cursor()
@@ -113,6 +135,7 @@ def init_db(db_path: Optional[str] = None):
             """)
             conn.commit()
             conn.close()
+            _EXP_INIT_CACHE.add(cache_key)
             return
         except Exception as pg_exc:
             logger.warning("PostgreSQL init_db unavailable (%s); falling back to SQLite.", pg_exc)
@@ -134,6 +157,7 @@ def init_db(db_path: Optional[str] = None):
     """)
     conn.commit()
     conn.close()
+    _EXP_INIT_CACHE.add(cache_key)
 
 
 def save_experiment(exp: LabExperiment, db_path: Optional[str] = None) -> str:
@@ -143,8 +167,8 @@ def save_experiment(exp: LabExperiment, db_path: Optional[str] = None) -> str:
     json_str = json.dumps(exp.to_dict(), indent=2)
     status_str = exp.status.value if isinstance(exp.status, ExperimentStatus) else str(exp.status)
 
-    db_url = os.environ.get("DATABASE_URL")
-    if db_url:
+    if _should_use_postgres(db_path):
+        db_url = os.environ.get("DATABASE_URL", "")
         try:
             conn = _get_pg_connection(db_url)
             cursor = conn.cursor()
@@ -189,8 +213,8 @@ def save_experiment(exp: LabExperiment, db_path: Optional[str] = None) -> str:
 def load_experiment(experiment_id: str, db_path: Optional[str] = None) -> Optional[LabExperiment]:
     """Load a single LabExperiment by ID."""
     init_db(db_path)
-    db_url = os.environ.get("DATABASE_URL")
-    if db_url:
+    if _should_use_postgres(db_path):
+        db_url = os.environ.get("DATABASE_URL", "")
         try:
             conn = _get_pg_connection(db_url)
             cursor = conn.cursor()
@@ -220,8 +244,8 @@ def load_experiment(experiment_id: str, db_path: Optional[str] = None) -> Option
 def list_experiments(db_path: Optional[str] = None) -> List[LabExperiment]:
     """Return all stored LabExperiment records sorted by updated_at descending."""
     init_db(db_path)
-    db_url = os.environ.get("DATABASE_URL")
-    if db_url:
+    if _should_use_postgres(db_path):
+        db_url = os.environ.get("DATABASE_URL", "")
         try:
             conn = _get_pg_connection(db_url)
             cursor = conn.cursor()
@@ -256,8 +280,8 @@ def update_experiment(exp: LabExperiment, db_path: Optional[str] = None) -> str:
 def delete_experiment(experiment_id: str, db_path: Optional[str] = None) -> bool:
     """Delete a LabExperiment record by ID."""
     init_db(db_path)
-    db_url = os.environ.get("DATABASE_URL")
-    if db_url:
+    if _should_use_postgres(db_path):
+        db_url = os.environ.get("DATABASE_URL", "")
         try:
             conn = _get_pg_connection(db_url)
             cursor = conn.cursor()

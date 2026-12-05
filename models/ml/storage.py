@@ -68,6 +68,17 @@ def _resolve_sqlite_path(db_path: Optional[str] = None) -> Path:
 
 
 _LOCAL_PG_PROBE: Dict[str, Any] = {"ok": None, "reason": None, "url": None}
+_PG_POOL_CACHE: Dict[str, Any] = {}
+_PG_POOL_LOCK = None
+_INIT_SCHEMA_CACHE: set[str] = set()
+
+
+def _get_pool_lock():
+    global _PG_POOL_LOCK
+    if _PG_POOL_LOCK is None:
+        import threading
+        _PG_POOL_LOCK = threading.Lock()
+    return _PG_POOL_LOCK
 
 
 def get_ml_persistence_info(db_path: Optional[str] = None) -> Dict[str, Any]:
@@ -140,22 +151,41 @@ def _use_postgres(db_path: Optional[str] = None) -> bool:
     return True
 
 
-def _connect_pg():
-    import psycopg2
+def _build_pg_dsn(raw_url: str) -> str:
+    dsn = raw_url.strip()
+    sep = "&" if "?" in dsn else "?"
+    if "connect_timeout" not in dsn:
+        dsn = f"{dsn}{sep}connect_timeout=5"
+        sep = "&"
+    if "sslmode" not in dsn:
+        dsn = f"{dsn}{sep}sslmode=require"
+    return dsn
 
+
+def _get_pg_pool(raw_url: str):
+    from psycopg2.pool import ThreadedConnectionPool
+
+    dsn = _build_pg_dsn(raw_url)
+    with _get_pool_lock():
+        pool = _PG_POOL_CACHE.get(dsn)
+        if pool is None or getattr(pool, "closed", False):
+            pool = ThreadedConnectionPool(minconn=1, maxconn=5, dsn=dsn)
+            _PG_POOL_CACHE[dsn] = pool
+        return pool
+
+
+def _connect_pg():
     db_url = os.environ.get("DATABASE_URL", "").strip()
     if not db_url:
         raise MLPersistenceError("DATABASE_URL is not configured.")
-    sep = "&" if "?" in db_url else "?"
-    if "connect_timeout" not in db_url:
-        db_url = f"{db_url}{sep}connect_timeout=5"
-        sep = "&"
-    if "sslmode" not in db_url:
-        db_url = f"{db_url}{sep}sslmode=require"
     try:
-        conn = psycopg2.connect(db_url)
-        _LOCAL_PG_PROBE.update({"ok": True, "reason": None, "url": os.environ.get("DATABASE_URL", "").strip()})
-        return conn
+        pool = _get_pg_pool(db_url)
+        conn = pool.getconn()
+        if getattr(conn, "closed", 0):
+            pool.putconn(conn, close=True)
+            conn = pool.getconn()
+        _LOCAL_PG_PROBE.update({"ok": True, "reason": None, "url": db_url})
+        return conn, pool
     except Exception as exc:
         raise MLPersistenceError(f"PostgreSQL ML registry connection failed: {exc}") from exc
 
@@ -164,10 +194,11 @@ def _connect_pg():
 def _db_cursor(db_path: Optional[str] = None) -> Iterator[Tuple[Any, str]]:
     """Yield `(cursor, dialect)` ('pg' or 'sqlite') inside a committed/rolled-back transaction."""
     conn = None
+    pool = None
     use_pg = _use_postgres(db_path)
     if use_pg:
         try:
-            conn = _connect_pg()
+            conn, pool = _connect_pg()
         except MLPersistenceError as pg_exc:
             if is_production_runtime():
                 raise
@@ -179,14 +210,26 @@ def _db_cursor(db_path: Optional[str] = None) -> Iterator[Tuple[Any, str]]:
     if use_pg and conn is not None:
         conn.autocommit = False
         cur = conn.cursor()
+        had_error = False
         try:
             yield cur, "pg"
             conn.commit()
         except Exception:
-            conn.rollback()
+            had_error = True
+            try:
+                conn.rollback()
+            except Exception:
+                pass
             raise
         finally:
-            conn.close()
+            try:
+                cur.close()
+            except Exception:
+                pass
+            if pool is not None:
+                pool.putconn(conn, close=had_error or bool(getattr(conn, "closed", 0)))
+            else:
+                conn.close()
     else:
         resolved = _resolve_sqlite_path(db_path)
         resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -209,6 +252,10 @@ def _q(sql: str, dialect: str) -> str:
 
 def init_ml_db(db_path: Optional[str] = None) -> None:
     """Create ML registry, training pool, prediction log, config, and job tables if missing."""
+    use_pg = _use_postgres(db_path)
+    cache_key = ("pg:" + os.environ.get("DATABASE_URL", "").strip()) if use_pg else ("sqlite:" + str(_resolve_sqlite_path(db_path)))
+    if cache_key in _INIT_SCHEMA_CACHE:
+        return
     with _db_cursor(db_path) as (cur, dialect):
         bool_true = "TRUE" if dialect == "pg" else "1"
         bool_false = "FALSE" if dialect == "pg" else "0"
@@ -378,6 +425,7 @@ def init_ml_db(db_path: Optional[str] = None) -> None:
                     ON ml_model_versions ((1)) WHERE is_active = 1;
                 """
             )
+    _INIT_SCHEMA_CACHE.add(cache_key)
 
 
 def get_retraining_config(db_path: Optional[str] = None) -> Dict[str, Any]:

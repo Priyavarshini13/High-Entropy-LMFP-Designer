@@ -86,7 +86,15 @@ def _q(sql: str, dialect: str) -> str:
     return sql if dialect == "pg" else sql.replace("%s", "?")
 
 
+_COPILOT_INIT_CACHE: set[str] = set()
+
+
 def init_copilot_db(db_path: Optional[str] = None) -> None:
+    pg_url = os.environ.get("DATABASE_URL", "").strip()
+    sqlite_ovr = bool(db_path or os.environ.get("COPILOT_INTERACTIONS_DB_PATH", "").strip())
+    cache_key = ("pg:" + pg_url) if (pg_url and (is_production_runtime() or not sqlite_ovr)) else ("sqlite:" + str(_resolve_sqlite_path(db_path)))
+    if cache_key in _COPILOT_INIT_CACHE:
+        return
     with _db_cursor(db_path) as (cur, dialect):
         cur.execute(
             """
@@ -114,6 +122,7 @@ def init_copilot_db(db_path: Optional[str] = None) -> None:
             )
             """
         )
+    _COPILOT_INIT_CACHE.add(cache_key)
 
 
 def _row_to_interaction(row: Any) -> Dict[str, Any]:

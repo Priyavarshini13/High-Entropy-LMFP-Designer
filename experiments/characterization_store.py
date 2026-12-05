@@ -85,7 +85,15 @@ def _q(sql: str, dialect: str) -> str:
     return sql if dialect == "pg" else sql.replace("%s", "?")
 
 
+_CHAR_INIT_CACHE: set[str] = set()
+
+
 def init_characterization_db(db_path: Optional[str] = None) -> None:
+    pg_url = os.environ.get("DATABASE_URL", "").strip()
+    sqlite_ovr = bool(db_path or os.environ.get("LAB_EXPERIMENTS_DB_PATH", "").strip())
+    cache_key = ("pg:" + pg_url) if (pg_url and (is_production_runtime() or not sqlite_ovr)) else ("sqlite:" + str(_resolve_sqlite_path(db_path)))
+    if cache_key in _CHAR_INIT_CACHE:
+        return
     with _db_cursor(db_path) as (cur, dialect):
         bool_type = "BOOLEAN" if dialect == "pg" else "INTEGER"
         bool_false = "FALSE" if dialect == "pg" else "0"
@@ -116,6 +124,7 @@ def init_characterization_db(db_path: Optional[str] = None) -> None:
             )
             """
         )
+    _CHAR_INIT_CACHE.add(cache_key)
 
 
 def _row_to_artifact(row: Any) -> Dict[str, Any]:
