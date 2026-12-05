@@ -18,9 +18,13 @@ services:
       - key: SUPABASE_URL
         sync: false # Supabase project URL (https://<project-id>.supabase.co)
       - key: SUPABASE_KEY
-        sync: false # Supabase Anon or Service Role key for bucket storage
+        sync: false # Supabase Publishable or Anon key
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false # Supabase Secret / Service-Role key (never commit)
       - key: SUPABASE_STORAGE_BUCKET
         value: ecmt-uploads
+      - key: ENABLE_DAILY_PIPELINE
+        value: "true"
       - key: GOOGLE_CLIENT_ID
         sync: false # Google OAuth 2.0 Web Client ID
       - key: JWT_SECRET

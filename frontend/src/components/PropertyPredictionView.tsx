@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { api, type PredictionResult, type Dopant, type SharedCandidateComposition } from "../api";
+import { ContinuousLearningPanel } from "./ContinuousLearningPanel";
 
 interface PropertyPredictionViewProps {
   onNavigate?: (section: string) => void;
@@ -46,8 +47,21 @@ export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({
   // Expandable sections
   const [showParameters, setShowParameters] = useState<boolean>(false);
   const [showBenchmarks, setShowBenchmarks] = useState<boolean>(false);
+  const [showContinuousLearning, setShowContinuousLearning] = useState<boolean>(true);
   const [evalData, setEvalData] = useState<any>(null);
   const [loadingEval, setLoadingEval] = useState<boolean>(false);
+
+  // Outcome logging modal/form for active prediction_id
+  const [showOutcomeForm, setShowOutcomeForm] = useState<boolean>(false);
+  const [outSampleId, setOutSampleId] = useState<string>("");
+  const [outBatchKey, setOutBatchKey] = useState<string>("");
+  const [outCap01, setOutCap01] = useState<string>("");
+  const [outCap1, setOutCap1] = useState<string>("");
+  const [outCap5, setOutCap5] = useState<string>("");
+  const [outRet, setOutRet] = useState<string>("");
+  const [outIce, setOutIce] = useState<string>("");
+  const [outSubmitting, setOutSubmitting] = useState<boolean>(false);
+  const [outResult, setOutResult] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const handlePredict = async () => {
     setPredicting(true);
@@ -85,6 +99,45 @@ export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({
       } finally {
         setLoadingEval(false);
       }
+    }
+  };
+
+  const handleSubmitOutcome = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!prediction?.prediction_id) return;
+    setOutSubmitting(true);
+    setOutResult(null);
+    const numOrUndef = (v: string) => (v.trim() === "" ? undefined : Number(v));
+    try {
+      const res = await api.submitMLPredictionOutcome({
+        prediction_id: prediction.prediction_id,
+        sample_id: outSampleId.trim() || undefined,
+        batch_group_key: outBatchKey.trim() || undefined,
+        cap_0_1c: numOrUndef(outCap01),
+        cap_1c: numOrUndef(outCap1),
+        cap_5c: numOrUndef(outCap5),
+        capacity_retention_pct: numOrUndef(outRet),
+        initial_coulombic_efficiency: numOrUndef(outIce),
+        outcome_status: "MEASURED",
+        is_measured_outcome: true,
+        verified_for_ml: true,
+      });
+      setOutResult({
+        type: "success",
+        text: res.inserted
+          ? `Actual outcome saved (${res.record.sample_id}). Queue progress: ${res.threshold_status.new_eligible_records}/${res.threshold_status.threshold_records} records.`
+          : "Duplicate outcome skipped cleanly.",
+      });
+      setOutSampleId("");
+      setOutCap01("");
+      setOutCap1("");
+      setOutCap5("");
+      setOutRet("");
+      setOutIce("");
+    } catch (err: any) {
+      setOutResult({ type: "error", text: err.message || "Failed to log measured outcome." });
+    } finally {
+      setOutSubmitting(false);
     }
   };
 
@@ -223,13 +276,27 @@ export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({
             </div>
           </div>
 
-          <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            <span className="badge badge-purple" style={{ fontSize: "11px" }}>
+              Version: {prediction?.metadata?.active_version_id || "v1.0.0-literature"}
+            </span>
             <button
               className="btn btn-secondary btn-sm"
               onClick={handlePredict}
               disabled={predicting}
             >
               {predicting ? "Running..." : "↻ Re-simulate"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setOutResult(null);
+                setShowOutcomeForm(!showOutcomeForm);
+              }}
+              disabled={!prediction?.prediction_id}
+            >
+              ✓ Submit Measured Outcome
             </button>
             <button
               className="btn btn-primary btn-sm"
@@ -298,7 +365,7 @@ export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({
           </div>
         </div>
 
-        {/* Literature Baseline Comparison Strip */}
+        {/* Literature Baseline & Advantage Reasoning Strip */}
         <div
           style={{
             background: "var(--bg-subtle)",
@@ -306,23 +373,83 @@ export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({
             borderRadius: "8px",
             border: "1px solid var(--border)",
             display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "10px",
+            flexDirection: "column",
+            gap: "8px",
             fontSize: "12px",
           }}
         >
-          <div>
-            <strong style={{ color: "var(--text-main)" }}>Literature Baseline Comparison (Similar Mn/Fe Compositions):</strong>
-            <span style={{ color: "var(--text-muted)", marginLeft: "6px" }}>
-              1,215 Curated Samples Average: 145.2 mAh/g (0.1C) · 89.8% (Retention).
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+            <div>
+              <strong style={{ color: "var(--text-main)" }}>Advantage Analysis &amp; Literature Baseline Comparison:</strong>
+              <span style={{ color: "var(--text-muted)", marginLeft: "6px" }}>
+                {prediction?.advantage_analysis?.headline ||
+                  "Curated Literature Mean: 145.2 mAh/g (0.1C) · 89.8% (Retention)."}
+              </span>
+            </div>
+            <span className="badge badge-green">
+              {prediction?.advantage_analysis?.verdict || "EVALUATED"} ·{" "}
+              {cap01 !== undefined ? `${(cap01 - 145.2) >= 0 ? "+" : ""}${(cap01 - 145.2).toFixed(1)} mAh/g vs Lit Mean` : "—"}
             </span>
           </div>
-          <span className="badge badge-green">
-            Projected +{((cap01 || 147.2) - 145.2).toFixed(1)} mAh/g Delta vs Literature Average
-          </span>
+          {(prediction?.advantage_analysis?.reasons || []).length > 0 && (
+            <ul style={{ margin: "0 0 0 18px", padding: 0, color: "var(--text-muted)", fontSize: "11.5px" }}>
+              {prediction!.advantage_analysis!.reasons.map((reason, idx) => (
+                <li key={idx}>{reason}</li>
+              ))}
+            </ul>
+          )}
         </div>
+
+        {/* Submit Measured Outcome Form Linked to Prediction ID */}
+        {showOutcomeForm && prediction?.prediction_id && (
+          <form
+            onSubmit={handleSubmitOutcome}
+            className="card"
+            style={{ marginTop: "12px", padding: "14px 18px", border: "1px solid #bfdbfe", background: "var(--bg-card)" }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+              <strong style={{ fontSize: "13px" }}>
+                Submit Actual Laboratory Measurements for Prediction <code>{prediction.prediction_id}</code>
+              </strong>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowOutcomeForm(false)}>
+                Close
+              </button>
+            </div>
+            {outResult && (
+              <div style={{ marginBottom: "8px", fontSize: "12px", color: outResult.type === "error" ? "#b91c1c" : "#065f46" }}>
+                {outResult.text}
+              </div>
+            )}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "8px", fontSize: "12px" }}>
+              <label>Sample ID
+                <input type="text" className="input-field" value={outSampleId} onChange={(e) => setOutSampleId(e.target.value)} placeholder="Optional label" style={{ width: "100%", marginTop: "2px" }} />
+              </label>
+              <label>Batch Group Key
+                <input type="text" className="input-field" value={outBatchKey} onChange={(e) => setOutBatchKey(e.target.value)} placeholder="e.g. BATCH-2026-01" style={{ width: "100%", marginTop: "2px" }} />
+              </label>
+              <label>0.1C Cap (mAh/g)
+                <input type="number" step="0.1" className="input-field" value={outCap01} onChange={(e) => setOutCap01(e.target.value)} placeholder="Measured" style={{ width: "100%", marginTop: "2px" }} />
+              </label>
+              <label>1C Cap (mAh/g)
+                <input type="number" step="0.1" className="input-field" value={outCap1} onChange={(e) => setOutCap1(e.target.value)} placeholder="Measured" style={{ width: "100%", marginTop: "2px" }} />
+              </label>
+              <label>5C Cap (mAh/g)
+                <input type="number" step="0.1" className="input-field" value={outCap5} onChange={(e) => setOutCap5(e.target.value)} placeholder="True 5C only" style={{ width: "100%", marginTop: "2px" }} />
+              </label>
+              <label>Retention (%)
+                <input type="number" step="0.1" className="input-field" value={outRet} onChange={(e) => setOutRet(e.target.value)} placeholder="Measured %" style={{ width: "100%", marginTop: "2px" }} />
+              </label>
+              <label>Initial ICE (%)
+                <input type="number" step="0.1" className="input-field" value={outIce} onChange={(e) => setOutIce(e.target.value)} placeholder="Optional %" style={{ width: "100%", marginTop: "2px" }} />
+              </label>
+            </div>
+            <div style={{ marginTop: "10px" }}>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={outSubmitting}>
+                {outSubmitting ? "Saving Outcome..." : "Save Measured Outcome to ML Pool"}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* 3. Scientific Disclaimers & Model Limitations */}
@@ -446,25 +573,19 @@ export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {evalData.models ? (
-                      evalData.models.map((m: any, idx: number) => (
-                        <tr key={idx}>
-                          <td><strong>{m.label || m.target_key}</strong></td>
-                          <td>{m.sample_count || m.samples || "—"}</td>
-                          <td>{m.metrics?.mae != null ? m.metrics.mae.toFixed(2) : (m.mae != null ? m.mae.toFixed(2) : "—")}</td>
-                          <td>{m.metrics?.rmse != null ? m.metrics.rmse.toFixed(2) : (m.rmse != null ? m.rmse.toFixed(2) : "—")}</td>
-                          <td>{m.metrics?.r2 != null ? m.metrics.r2.toFixed(3) : (m.r2 != null ? m.r2.toFixed(3) : "—")}</td>
-                        </tr>
-                      ))
-                    ) : (
-                      <tr>
-                        <td>0.1C Discharge Capacity</td>
-                        <td>182</td>
-                        <td>13.76 mAh/g</td>
-                        <td>18.67 mAh/g</td>
-                        <td>-0.061</td>
+                    {((evalData.evaluated_targets || (evalData.targets ? Object.values(evalData.targets) : [])) as any[]).map((m: any, idx: number) => (
+                      <tr key={idx}>
+                        <td><strong>{m.label || m.target_key}</strong></td>
+                        <td>{m.sample_count ?? "—"}</td>
+                        <td>
+                          {m.model_metrics?.mae != null
+                            ? `${m.model_metrics.mae.toFixed(2)} ${m.unit || ""} (Base: ${m.baseline_metrics?.mae?.toFixed(2) ?? "—"})`
+                            : m.message || "—"}
+                        </td>
+                        <td>{m.model_metrics?.rmse != null ? m.model_metrics.rmse.toFixed(2) : "—"}</td>
+                        <td>{m.model_metrics?.r2 != null ? m.model_metrics.r2.toFixed(3) : "—"}</td>
                       </tr>
-                    )}
+                    ))}
                   </tbody>
                 </table>
               ) : (
@@ -473,6 +594,29 @@ export const PropertyPredictionView: React.FC<PropertyPredictionViewProps> = ({
                 </div>
               )}
             </div>
+          )}
+        </div>
+
+        {/* Accordion 3: Hybrid Continuous Learning & Model Registry */}
+        <div className="card" style={{ padding: "16px 20px" }}>
+          <div
+            style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}
+            onClick={() => setShowContinuousLearning(!showContinuousLearning)}
+          >
+            <div>
+              <strong style={{ fontSize: "13px", color: "var(--text-main)" }}>
+                {showContinuousLearning ? "▼" : "▶"} Continuous Learning Studio, Batch Upload &amp; Model Versioning
+              </strong>
+              <p style={{ margin: "2px 0 0", fontSize: "11px", color: "var(--text-muted)" }}>
+                Day-by-day experimental outcome ingestion (manual, CSV/Excel, prediction outcomes), threshold retraining, candidate evaluation, approval, and rollback
+              </p>
+            </div>
+            <span className="badge badge-neutral" style={{ fontSize: "10px" }}>
+              {showContinuousLearning ? "Collapse" : "Expand"}
+            </span>
+          </div>
+          {showContinuousLearning && (
+            <ContinuousLearningPanel onVersionChanged={handlePredict} />
           )}
         </div>
       </div>

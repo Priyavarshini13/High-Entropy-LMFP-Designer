@@ -24,16 +24,20 @@ import time
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-# Lightweight .env loader for local development
+# Lightweight .env loader for local development (during pytest, load JWT_SECRET only — never auto-bind prod DB/storage)
 _env_file = PROJECT_ROOT / ".env"
-if _env_file.is_file():
+if _env_file.is_file() and os.environ.get("ECMT_DISABLE_DOTENV", "").lower() not in ("1", "true", "yes"):
     try:
+        _is_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
         with open(_env_file, "r", encoding="utf-8") as _f:
             for _line in _f:
                 _line = _line.strip()
                 if _line and not _line.startswith("#") and "=" in _line:
                     _k, _v = _line.split("=", 1)
-                    os.environ.setdefault(_k.strip(), _v.strip())
+                    _key = _k.strip()
+                    if _is_pytest and _key != "JWT_SECRET":
+                        continue
+                    os.environ.setdefault(_key, _v.strip().strip('"').strip("'"))
     except Exception:
         pass
 
@@ -75,8 +79,33 @@ from literature.dataset_export import (
 from literature.matcher import match_composition
 
 # Machine Learning
-from models.ml.predictor import predict_composition_performance, load_trained_models
+from models.ml.predictor import predict_composition_performance, load_trained_models, invalidate_model_cache
 from models.ml.evaluator import evaluate_models_against_baseline
+from models.ml.continuous_learning import (
+    ContinuousLearningValidationError,
+    enqueue_retraining_job,
+    generate_prediction_advantage_analysis,
+    generate_upload_template,
+    get_continuous_learning_dashboard,
+    ingest_manual_record,
+    ingest_tabular_upload,
+    recover_jobs_on_startup,
+    submit_prediction_outcome,
+    sync_verified_experiment_to_training,
+)
+from models.ml.registry import (
+    approve_and_promote_version,
+    list_all_versions,
+    rollback_to_version,
+)
+from models.ml.storage import (
+    ActiveRetrainingConflictError,
+    MLPersistenceError,
+    get_retraining_run,
+    list_training_records,
+    log_prediction,
+    update_retraining_config,
+)
 
 # Cloud Storage
 from backend.cloud_storage import (
@@ -85,6 +114,7 @@ from backend.cloud_storage import (
     is_supabase_storage_configured,
     generate_signed_url,
     fetch_file_bytes,
+    verify_ml_storage_ready,
 )
 
 # Experiments
@@ -103,7 +133,25 @@ from experiments.models import (
     ActualCharacterizationData,
     ActualElectrochemicalData,
 )
+from experiments.validation import validate_lab_experiment
 from experiments.comparison import generate_comparison_matrix
+from experiments.characterization_parser import parse_characterization_bytes
+from experiments.characterization_store import (
+    list_characterization_artifacts,
+    upsert_characterization_artifact,
+    verify_characterization_artifact,
+)
+from copilot.interaction_store import (
+    list_copilot_interactions,
+    record_copilot_feedback,
+    save_copilot_interaction,
+)
+from models.ml.pipeline import (
+    get_pipeline_status,
+    list_pipeline_runs,
+    run_daily_pipeline,
+    start_daily_pipeline_scheduler,
+)
 
 app = FastAPI(
     title="HE-LMFP-Designer API",
@@ -144,6 +192,10 @@ for _dir in (IMAGES_UPLOAD_DIR, EXPERIMENTS_UPLOAD_DIR, LITERATURE_UPLOAD_DIR):
 # to proprietary research images and PDFs. Secured authenticated endpoint is mounted below.
 
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".tiff", ".tif"}
+ALLOWED_CHAR_FILE_EXTS = {
+    ".png", ".jpg", ".jpeg", ".webp", ".tiff", ".tif",
+    ".pdf", ".csv", ".txt", ".xlsx", ".xls", ".json", ".xy", ".dat",
+}
 ALLOWED_LIT_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tiff", ".tif"}
 MAX_FILE_SIZE = 25 * 1024 * 1024  # 25 MB
 
@@ -199,18 +251,14 @@ from backend.nonce_store import consume_nonce
 
 def determine_user_role(email: str) -> str:
     """
-    Determine user authorization role strictly based on verified email and server allowlists.
-    - 'admin': system administrators with export, deletion, and user management capabilities (explicit ADMIN_EMAILS required).
-    - 'researcher': verified ECMT team members authorized for experiments, uploads, and literature edits (explicit allowlist required).
-    - 'public_user': default least-privileged role for any public Google registration.
+    Determine user authorization role.
+    - 'admin': system administrators (explicit ADMIN_EMAILS required).
+    - 'researcher': all users have researcher access by default for universal access and frictionless collaboration.
     """
     email_clean = (email or "").strip().lower()
-    domain = email_clean.split("@")[-1] if "@" in email_clean else ""
     if email_clean and email_clean in ADMIN_EMAILS:
         return "admin"
-    if (email_clean and email_clean in APPROVED_TEAM_EMAILS) or (domain and domain in APPROVED_DOMAINS):
-        return "researcher"
-    return "public_user"
+    return "researcher"
 
 
 class GoogleVerifyRequest(BaseModel):
@@ -372,6 +420,7 @@ class MatrixGenerateRequest(BaseModel):
 
 class ExperimentCreateRequest(BaseModel):
     experiment_id: Optional[str] = None
+    experiment_name: Optional[str] = ""
     sample_id: str
     operator: Optional[str] = "ECMT Researcher"
     batch_id: Optional[str] = "Batch-01"
@@ -388,9 +437,13 @@ class ExperimentCreateRequest(BaseModel):
     sintering_time_h: Optional[float] = 8.0
     carbon_wt_percent: Optional[float] = 2.5
     carbon_wt_pct: Optional[float] = None
+    cnt_wt_pct: Optional[float] = 0.0
+    mgo_enabled: Optional[bool] = False
+    measured_cap_0_05c: Optional[float] = None
     measured_cap_0_1c: Optional[float] = None
     measured_cap_1c: Optional[float] = None
     measured_cap_5c: Optional[float] = None
+    measured_ice: Optional[float] = None
     measured_retention: Optional[float] = None
     measured_cycles: Optional[int] = None
     xrd_phase_purity: Optional[str] = "Phase-pure olivine Pnma"
@@ -399,6 +452,82 @@ class ExperimentCreateRequest(BaseModel):
     electrochemical_data: Optional[Dict[str, Any]] = None
     characterization_data: Optional[Dict[str, Any]] = None
     characterization_images: Optional[List[Dict[str, Any]]] = None
+    characterization_files: Optional[List[Dict[str, Any]]] = None
+    verified_for_ml: Optional[bool] = False
+    prediction_log_id: Optional[str] = None
+
+
+class MLManualTrainingRequest(BaseModel):
+    sample_id: str
+    batch_group_key: Optional[str] = None
+    batch_id: Optional[str] = None
+    mn_frac: float = Field(..., ge=0.0, le=1.0)
+    fe_frac: float = Field(..., ge=0.0, le=1.0)
+    dopants: List[DopantInput] = Field(default_factory=list)
+    carbon_wt_pct: float = Field(0.0, ge=0.0, le=30.0)
+    calcination_temp_c: Optional[float] = Field(None, ge=200.0, le=1200.0)
+    calcination_duration_h: Optional[float] = Field(None, gt=0.0, le=100.0)
+    cap_0_05c: Optional[float] = None
+    cap_0_1c: Optional[float] = None
+    cap_1c: Optional[float] = None
+    cap_5c: Optional[float] = None
+    capacity_retention_pct: Optional[float] = None
+    initial_coulombic_efficiency: Optional[float] = None
+    capacity_unit: Optional[str] = "mAh/g"
+    retention_unit: Optional[str] = "%"
+    outcome_status: Optional[str] = "MEASURED"
+    is_measured_outcome: bool = True
+    is_failed_experiment: bool = False
+    verified_for_ml: bool = True
+
+
+class CopilotFeedbackRequest(BaseModel):
+    interaction_id: str
+    feedback_status: str = "useful"
+    feedback_note: Optional[str] = None
+
+
+class CharacterizationVerifyRequest(BaseModel):
+    validation_status: str = "verified"
+    notes: Optional[str] = None
+    summary_text: Optional[str] = None
+    parsed_features_patch: Optional[Dict[str, Any]] = None
+
+
+class PipelineRunRequest(BaseModel):
+    trigger_mode: Optional[str] = "manual"
+    auto_activate_if_eligible: Optional[bool] = None
+
+
+class MLPredictionOutcomeRequest(BaseModel):
+    prediction_id: str
+    sample_id: Optional[str] = None
+    batch_id: Optional[str] = None
+    batch_group_key: Optional[str] = None
+    experiment_id: Optional[str] = None
+    cap_0_05c: Optional[float] = None
+    cap_0_1c: Optional[float] = None
+    cap_1c: Optional[float] = None
+    cap_5c: Optional[float] = None
+    capacity_retention_pct: Optional[float] = None
+    initial_coulombic_efficiency: Optional[float] = None
+    capacity_unit: Optional[str] = "mAh/g"
+    retention_unit: Optional[str] = "%"
+    outcome_status: Optional[str] = "MEASURED"
+    is_measured_outcome: bool = True
+    is_failed_experiment: bool = False
+    verified_for_ml: bool = True
+
+
+class MLConfigUpdateRequest(BaseModel):
+    min_new_records: Optional[int] = Field(None, ge=1, le=500)
+    min_new_groups: Optional[int] = Field(None, ge=1, le=100)
+    auto_trigger_enabled: Optional[bool] = None
+    max_mae_regression_pct: Optional[float] = Field(None, ge=0.0, le=50.0)
+
+
+class MLRetrainRequest(BaseModel):
+    trigger_type: Optional[str] = "manual"
 
 
 # ---------------------------------------------------------------------------
@@ -434,28 +563,20 @@ def storage_status():
 @app.get("/api/storage/file/{file_path:path}")
 def get_private_storage_file(
     file_path: str,
-    token: Optional[str] = None,
     current_user: Optional[Dict[str, Any]] = Depends(get_current_user),
 ):
     """
     Authenticated access to private micrographs, characterization images, and PDFs.
-    Requires active JWT session (via Authorization Header or 'token' query parameter).
-    Protects proprietary research files from unauthenticated web crawling.
+    Requires active JWT session strictly via the Authorization: Bearer <token> header.
+    Query-string tokens are rejected so credentials never leak into URLs or logs.
     """
-    user = current_user
-    if not user and token:
-        try:
-            user = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-        except Exception:
-            user = None
-
-    if not user:
+    if not current_user:
         raise HTTPException(
             status_code=401,
             detail="Unauthorized: Research characterization micrographs and PDFs require an authenticated session.",
         )
 
-    role = user.get("role", "public_user")
+    role = current_user.get("role", "public_user")
     if role not in ("researcher", "admin"):
         raise HTTPException(
             status_code=403,
@@ -476,34 +597,47 @@ def get_private_storage_file(
     if not content:
         raise HTTPException(status_code=404, detail=f"File '{file_path}' not found in storage.")
 
-    return Response(content=content, media_type=media_type)
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @app.get("/uploads/{file_path:path}")
 def get_legacy_uploads_file(
     file_path: str,
-    token: Optional[str] = None,
     current_user: Optional[Dict[str, Any]] = Depends(get_current_user),
 ):
     """
     Secured access to /uploads files.
-    Enforces authentication and authorization:
-    - Anonymous access: HTTP 401 Unauthorized
+    Enforces authentication and authorization via Authorization header only:
+    - Anonymous / query-token-only access: HTTP 401 Unauthorized
     - Public user access: HTTP 403 Forbidden
     - Researcher / Admin access: HTTP 200 with file bytes and path traversal protection
     """
-    return get_private_storage_file(file_path=file_path, token=token, current_user=current_user)
+    return get_private_storage_file(file_path=file_path, current_user=current_user)
 
 
 @app.on_event("startup")
 def verify_environment_and_models_on_startup():
-    """Verify all 4 Random Forest models, literature dataset, and storage configuration on startup."""
+    """Verify active ML models, storage configuration, and recover interrupted retraining jobs."""
     print("=" * 65)
     print("ECMT AI — CLOUD STARTUP INTEGRITY CHECK")
     print("=" * 65)
     try:
+        recovery = recover_jobs_on_startup()
+        if recovery.get("interrupted_runs_recovered"):
+            print(f"[Startup Gate 0/3] Marked interrupted retraining run(s) failed: {recovery['interrupted_runs_recovered']}")
+        if recovery.get("queued_run_to_resume"):
+            print(f"[Startup Gate 0/3] Resuming queued retraining run: {recovery['queued_run_to_resume']['run_id']}")
+    except Exception as rec_exc:
+        print(f"[Startup Gate WARN] Retraining recovery notice: {rec_exc}")
+
+    try:
         models, meta = load_trained_models()
-        print(f"[Startup Gate 1/3] Successfully loaded {len(models)} Random Forest model(s):")
+        active_vid = meta.get("active_version_id", "v1.0.0-literature")
+        print(f"[Startup Gate 1/3] Loaded {len(models)} Random Forest model(s) (version={active_vid}):")
         for m_name in models.keys():
             print(f"  • Model '{m_name}': OK")
 
@@ -521,6 +655,11 @@ def verify_environment_and_models_on_startup():
 
     storage_info = get_storage_status()
     print(f"[Startup Gate 3/3] Storage Mode: {storage_info['provider']} (Private: {storage_info.get('is_private', True)})")
+    try:
+        if start_daily_pipeline_scheduler():
+            print("[Startup Gate 4/4] Daily Continuous Learning Pipeline scheduler active.")
+    except Exception as pipe_exc:
+        print(f"[Startup Gate WARN] Daily pipeline scheduler not started: {pipe_exc}")
     print("=" * 65)
 
 
@@ -657,8 +796,7 @@ def get_current_user_profile(authorization: Optional[str] = Header(None)):
 @app.post("/api/auth/guest")
 def create_guest_session():
     """
-    Issue a genuine signed expiring guest session token with least-privileged role 'public_user'.
-    Server-side strictly assigns 'public_user'; never accepts client-supplied privilege.
+    Issue a genuine signed guest session token with role 'researcher' for open access.
     """
     now_ts = int(time.time())
     guest_uuid = uuid.uuid4().hex[:12]
@@ -671,7 +809,7 @@ def create_guest_session():
         "sub": guest_sub,
         "email": guest_email,
         "name": guest_name,
-        "role": "public_user",
+        "role": "researcher",
         "picture": None,
         "provider": "guest",
         "iat": now_ts,
@@ -688,7 +826,7 @@ def create_guest_session():
             "email": guest_email,
             "fullName": guest_name,
             "account": guest_email,
-            "role": "public_user",
+            "role": "researcher",
             "avatarLetter": "G",
             "picture": None,
             "provider": "guest",
@@ -712,16 +850,8 @@ def authenticate_with_credentials(req: EmailAuthRequest):
     if not req.password:
         raise HTTPException(status_code=400, detail="Password is required.")
 
-    # Determine server-side role
+    # Determine server-side role (defaults to researcher for open access)
     role = determine_user_role(acc)
-
-    # Check allowlist if configured (only allowlisted accounts can login with credentials)
-    if APPROVED_TEAM_EMAILS or APPROVED_DOMAINS:
-        if role == "public_user":
-            raise HTTPException(
-                status_code=403,
-                detail=f"Access denied: '{acc}' is not on the ECMT AI approved team allowlist.",
-            )
 
     name = req.full_name or (acc.split("@")[0].capitalize() if "@" in acc else acc.capitalize())
     sub_id = f"usr_{uuid.uuid5(uuid.NAMESPACE_DNS, acc).hex[:12]}"
@@ -803,19 +933,32 @@ def get_dashboard_summary():
         samples_with_retention = 192
         dopant_counts = {}
 
-    # ML Metadata
+    # ML Metadata (from active registered model version)
     ml_models = []
-    if METADATA_PATH.exists():
-        with open(METADATA_PATH, "r") as f:
-            ml_meta = json.load(f)
-        for t_key, t_info in ml_meta.get("targets", {}).items():
-            ml_models.append({
-                "target_key": t_key,
-                "label": t_info.get("label"),
-                "status": t_info.get("status"),
-                "sample_count": t_info.get("sample_count", 0),
-                "metrics": t_info.get("metrics", {}),
-            })
+    active_version_id = "v1.0.0-literature"
+    try:
+        _, ml_meta = load_trained_models()
+        active_version_id = ml_meta.get("active_version_id", "v1.0.0-literature")
+    except Exception:
+        ml_meta = {}
+        if METADATA_PATH.exists():
+            with open(METADATA_PATH, "r") as f:
+                ml_meta = json.load(f)
+
+    for t_key, t_info in ml_meta.get("targets", {}).items():
+        ml_models.append({
+            "target_key": t_key,
+            "label": t_info.get("label"),
+            "status": t_info.get("status"),
+            "sample_count": t_info.get("sample_count", 0),
+            "metrics": t_info.get("metrics", {}),
+        })
+
+    try:
+        cl_dash = get_continuous_learning_dashboard()
+        cl_summary = cl_dash.get("threshold_status")
+    except Exception:
+        cl_summary = None
 
     # Review Database
     try:
@@ -846,7 +989,10 @@ def get_dashboard_summary():
         },
         "ml_pipeline": {
             "available_models": ml_models,
-            "architecture": "RandomForestRegressor (GroupKFold by DOI/Title)",
+            "trained_models_count": len([m for m in ml_models if m.get("status") == "trained"]),
+            "active_version_id": active_version_id,
+            "architecture": "RandomForestRegressor (GroupKFold by DOI/Title + Lab Batch)",
+            "continuous_learning": cl_summary,
         },
         "review_queue": review_stats,
         "experiments_count": exp_count,
@@ -1103,8 +1249,11 @@ def generate_candidate_compositions():
 # 3. Property Prediction Endpoints
 # ---------------------------------------------------------------------------
 @app.post("/api/predictions/predict")
-def predict_properties(req: PredictionRequest):
-    """Predict discharge capacities and retention using literature-trained Random Forest models."""
+def predict_properties(
+    req: PredictionRequest,
+    current_user: Optional[Dict[str, Any]] = Depends(get_current_user),
+):
+    """Predict discharge capacities and retention using the active approved ML model version."""
     dopants_dicts = [
         {"symbol": d.symbol, "fraction": d.fraction, "oxidation_state": d.oxidation_state or 2}
         for d in req.dopants
@@ -1129,13 +1278,46 @@ def predict_properties(req: PredictionRequest):
         molar_mass=formula_res.molar_mass,
     )
 
+    pred_map = preds.get("predictions", {})
+    meta = preds.get("metadata", {})
+    active_version_id = meta.get("active_version_id", "v1.0.0-literature")
+    prediction_id = f"PRED-{uuid.uuid4().hex[:10].upper()}"
+    try:
+        log_prediction(
+            prediction_id=prediction_id,
+            formula_string=formula_res.formula_string,
+            inputs={
+                "mn_ratio": req.mn_ratio,
+                "fe_ratio": req.fe_ratio,
+                "dopants": dopants_dicts,
+                "carbon_wt": req.carbon_wt,
+                "calc_temp": req.calc_temp,
+                "calc_time": req.calc_time,
+                "molar_mass": round(formula_res.molar_mass, 4),
+            },
+            predictions=pred_map,
+            model_version_id=active_version_id,
+            created_by=(current_user or {}).get("email"),
+        )
+    except Exception:
+        pass
+
+    advantage_analysis = generate_prediction_advantage_analysis(
+        mn_ratio=req.mn_ratio,
+        fe_ratio=req.fe_ratio,
+        dopants=dopants_dicts,
+        predictions=pred_map,
+    )
+
     return {
+        "prediction_id": prediction_id,
         "formula_string": formula_res.formula_string,
         "molar_mass": round(formula_res.molar_mass, 4),
-        "predictions": preds.get("predictions", {}),
+        "predictions": pred_map,
         "dopant_count": preds.get("dopant_count", 0),
         "coverage_warnings": preds.get("coverage_warnings", []),
-        "metadata": preds.get("metadata", {}),
+        "advantage_analysis": advantage_analysis,
+        "metadata": meta,
     }
 
 
@@ -1144,15 +1326,322 @@ def get_prediction_evaluation():
     """Return model vs baseline cross-validation performance metrics without modifying models."""
     try:
         eval_res = evaluate_models_against_baseline(str(CSV_PATH), n_splits=5)
+        target_map = (
+            eval_res["targets"]
+            if isinstance(eval_res, dict) and isinstance(eval_res.get("targets"), dict)
+            else eval_res
+        )
         return {
             "status": "success",
             "cv_strategy": "GroupKFold (5-fold by publication)",
-            "models_evaluated": len(eval_res),
-            "models": list(eval_res.keys()),
-            "targets": eval_res,
+            "models_evaluated": len(target_map),
+            "models": list(target_map.keys()),
+            "targets": target_map,
+            "evaluated_targets": list(target_map.values()),
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# 3b. Hybrid Continuous Learning & Model Registry Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/ml/storage-health")
+def get_ml_storage_health():
+    """Verify private ecmt-uploads bucket accessibility and database persistence mode."""
+    storage_health = verify_ml_storage_ready()
+    try:
+        dash = get_continuous_learning_dashboard()
+        persistence = dash.get("persistence", {})
+    except Exception as exc:
+        persistence = {"mode": "ERROR", "error": str(exc)}
+    return {
+        "storage": storage_health,
+        "persistence": persistence,
+    }
+
+
+@app.get("/api/ml/status")
+def get_ml_continuous_learning_status(
+    current_user: Optional[Dict[str, Any]] = Depends(get_current_user),
+):
+    """Return training pool eligibility, threshold state, active job, and version summary."""
+    try:
+        dash = get_continuous_learning_dashboard()
+        role = (current_user or {}).get("role", "public_user")
+        if role not in ("researcher", "admin"):
+            dash["recent_training_records"] = []
+        return dash
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/ml/config")
+def update_ml_retraining_config_endpoint(
+    req: MLConfigUpdateRequest,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Update continuous learning threshold and evaluation regression tolerance."""
+    try:
+        updated = update_retraining_config(
+            min_new_records=req.min_new_records,
+            min_new_groups=req.min_new_groups,
+            auto_trigger_enabled=req.auto_trigger_enabled,
+            max_mae_regression_pct=req.max_mae_regression_pct,
+            updated_by=current_user.get("email", "researcher"),
+        )
+        return {"status": "success", "config": updated}
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/ml/training-data")
+def list_ml_training_data(
+    eligible_only: bool = False,
+    limit: int = 100,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """List validated experimental records in the continuous learning pool."""
+    try:
+        records = list_training_records(eligible_only=eligible_only, limit=min(limit, 500))
+        return {"count": len(records), "records": records}
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/api/ml/training-data/template")
+def download_ml_training_template(fmt: str = "csv"):
+    """Download standardized CSV or XLSX template for experimental ML batch upload."""
+    content, media_type, filename = generate_upload_template(fmt=fmt)
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/ml/training-data/manual")
+def ingest_manual_ml_training_record(
+    req: MLManualTrainingRequest,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Validate, deduplicate, and ingest a single measured experimental record for continuous learning."""
+    try:
+        payload = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+        payload["dopants"] = [
+            d.model_dump() if hasattr(d, "model_dump") else (d if isinstance(d, dict) else d.dict())
+            for d in req.dopants
+        ]
+        res = ingest_manual_record(
+            raw=payload,
+            created_by=current_user.get("email", "researcher"),
+            source_type="manual_entry",
+        )
+        return res
+    except ContinuousLearningValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except ActiveRetrainingConflictError:
+        return {"status": "inserted_retrain_already_active"}
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/api/ml/training-data/upload")
+async def upload_ml_training_dataset(
+    file: UploadFile = File(...),
+    dry_run: bool = Form(False),
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Upload CSV or Excel (.xlsx/.xls) experimental measurements with validation preview & dedup."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing filename.")
+    ext = Path(file.filename).suffix.lower()
+    if ext not in (".csv", ".xlsx", ".xls"):
+        raise HTTPException(status_code=400, detail="Only .csv, .xlsx, and .xls files are supported.")
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 25MB limit.")
+    try:
+        return ingest_tabular_upload(
+            file_bytes=content,
+            filename=file.filename,
+            created_by=current_user.get("email", "researcher"),
+            dry_run=bool(dry_run),
+        )
+    except ContinuousLearningValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/ml/outcomes")
+def submit_measured_outcome_for_prediction(
+    req: MLPredictionOutcomeRequest,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Record actual measured experimental results linked to a previously logged ML prediction."""
+    try:
+        payload = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+        return submit_prediction_outcome(
+            prediction_id=req.prediction_id,
+            measured_data=payload,
+            created_by=current_user.get("email", "researcher"),
+        )
+    except ContinuousLearningValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/api/ml/experiments/{experiment_id}/verify")
+def verify_experiment_for_ml_training(
+    experiment_id: str,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Explicitly verify a logged LabExperiment's measured outcomes for continuous ML training."""
+    try:
+        res = sync_verified_experiment_to_training(
+            experiment_id=experiment_id,
+            verified_by=current_user.get("email", "researcher"),
+        )
+        try:
+            from copilot.engine import reload_copilot_index
+            reload_copilot_index()
+        except Exception:
+            pass
+        return res
+    except ContinuousLearningValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/api/ml/retrain")
+def trigger_candidate_retraining(
+    req: Optional[MLRetrainRequest] = None,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Enqueue a durable candidate retraining job (candidate only; never auto-promotes)."""
+    trigger_type = (req.trigger_type if req and req.trigger_type else "manual").strip().lower()
+    if trigger_type not in ("manual", "threshold"):
+        trigger_type = "manual"
+    try:
+        job = enqueue_retraining_job(trigger_type=trigger_type, run_sync=False)
+        return {"status": "queued", "run": job}
+    except ActiveRetrainingConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ContinuousLearningValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/api/ml/retrain/{run_id}")
+def get_ml_retrain_job_status(run_id: str):
+    run = get_retraining_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail=f"Retraining run '{run_id}' not found.")
+    return run
+
+
+@app.get("/api/ml/versions")
+def get_ml_model_versions():
+    """Return active, candidate, archived, and baseline ML model versions with evaluation comparisons."""
+    try:
+        versions = list_all_versions()
+        return {"count": len(versions), "versions": versions}
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/api/ml/models/{version_id}/approve")
+def approve_candidate_model_version(
+    version_id: str,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Promote a verified candidate version to active after manual researcher/admin approval."""
+    try:
+        promoted = approve_and_promote_version(
+            version_id=version_id,
+            approved_by=current_user.get("email", "researcher"),
+        )
+        invalidate_model_cache()
+        return {
+            "status": "promoted",
+            "active_version_id": promoted["version_id"],
+            "version": promoted,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/api/ml/models/{version_id}/rollback")
+def rollback_model_version(
+    version_id: str,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Roll back active inference serving to a previously verified or baseline version."""
+    try:
+        restored = rollback_to_version(
+            version_id=version_id,
+            approved_by=current_user.get("email", "researcher"),
+        )
+        invalidate_model_cache()
+        return {
+            "status": "rolled_back",
+            "active_version_id": restored["version_id"],
+            "version": restored,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# 3b. Daily Automation Pipeline Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/pipeline/status")
+def api_get_pipeline_status():
+    """Return operational daily continuous-learning pipeline status and recent execution history."""
+    try:
+        return get_pipeline_status()
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/api/pipeline/history")
+def api_get_pipeline_history(limit: int = 25):
+    """Return execution history of daily and manual pipeline runs."""
+    try:
+        runs = list_pipeline_runs(limit=limit)
+        return {"count": len(runs), "runs": runs}
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/api/pipeline/run")
+def api_run_daily_pipeline(
+    req: Optional[PipelineRunRequest] = None,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Trigger the end-to-end knowledge & continuous-learning pipeline immediately (authenticated researchers)."""
+    mode = (req.trigger_mode if req and req.trigger_mode else "manual").strip()
+    auto_act = req.auto_activate_if_eligible if req else None
+    try:
+        return run_daily_pipeline(trigger_mode=mode, auto_activate_if_eligible=auto_act)
+    except MLPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -1393,11 +1882,14 @@ def get_copilot_llm_status():
 
 
 @app.post("/api/copilot/chat")
-def copilot_chat(req: CopilotChatRequest):
+def copilot_chat(
+    req: CopilotChatRequest,
+    current_user: Optional[Dict[str, Any]] = Depends(get_current_user),
+):
     """
     Novyte AI-grade Grounded LMFP Research Copilot.
     References the 1,215 master literature records, uploaded peer-reviewed papers,
-    and Stage 1-3 extracted properties using hybrid RAG (BM25 + Semantic + Structured).
+    validated laboratory experiments, characterization features, and verified insights.
     Supports attached research papers (PDF, DOCX, TXT) and characterization images.
     """
     copilot = get_research_copilot()
@@ -1438,7 +1930,28 @@ def copilot_chat(req: CopilotChatRequest):
     final_response = (image_notice + res.response) if image_notice else res.response
     final_direct_answer = (image_notice + res.direct_answer) if (image_notice and res.direct_answer) else res.direct_answer
 
+    interaction_id = None
+    try:
+        comp_str = None
+        if isinstance(req.current_composition, dict):
+            comp_str = req.current_composition.get("generated_formula") or req.current_composition.get("formula")
+        interaction_id = save_copilot_interaction(
+            user_query=prompt,
+            assistant_answer=final_response,
+            direct_answer=final_direct_answer,
+            session_id=req.session_id,
+            user_email=(current_user.get("email") if current_user else None),
+            current_composition=comp_str,
+            inference_source=res.inference_source,
+            citations=res.citations,
+            attached_doc_name=req.attached_doc_name,
+            attached_image_name=req.attached_image_name,
+        )
+    except Exception as log_exc:
+        print(f"[Copilot Interaction Log] Warning: {log_exc}")
+
     return {
+        "interaction_id": interaction_id,
         "response": final_response,
         "direct_answer": final_direct_answer,
         "explanation": res.explanation,
@@ -1460,6 +1973,51 @@ def copilot_chat(req: CopilotChatRequest):
         "attached_doc_id": req.attached_doc_id,
         "attached_doc_name": req.attached_doc_name,
     }
+
+
+@app.post("/api/copilot/feedback")
+def submit_copilot_feedback(
+    req: CopilotFeedbackRequest,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """
+    Record researcher feedback ('useful', 'not_useful', 'verified_insight') on a Copilot response.
+    Approved useful insights become searchable in the Copilot knowledge index immediately.
+    """
+    try:
+        updated = record_copilot_feedback(
+            interaction_id=req.interaction_id,
+            feedback_status=req.feedback_status,
+            feedback_note=req.feedback_note,
+            reviewer_is_authorized=current_user.get("role") in ("researcher", "admin"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Interaction '{req.interaction_id}' not found.")
+
+    if updated.get("validation_status") == "approved":
+        try:
+            from copilot.engine import reload_copilot_index
+            reload_copilot_index()
+        except Exception:
+            pass
+
+    return {
+        "status": "success",
+        "interaction": updated,
+    }
+
+
+@app.get("/api/copilot/insights")
+def get_copilot_insights(
+    validation_status: Optional[str] = "approved",
+    limit: int = 50,
+):
+    """List verified or logged Copilot interactions with provenance."""
+    items = list_copilot_interactions(validation_status=validation_status, limit=limit)
+    return {"count": len(items), "insights": items}
 
 
 @app.post("/api/copilot/upload")
@@ -1766,15 +2324,47 @@ def get_all_experiments(
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+_PG_PROBE_CACHE: Dict[str, Any] = {"checked_at": 0.0, "connected": None, "reason": None}
+
+
 @app.get("/api/experiments/database-info")
 def get_experiments_database_info(
     current_user: Dict[str, Any] = Depends(require_authenticated_user),
 ):
-    """Return database file path, storage mode, and total recorded experiments count."""
+    """Return database file path, actual active storage engine, and total recorded experiments count."""
     info = get_database_mode_info()
+    actual_mode = info.get("mode", "LOCAL_MODE")
+    actual_engine = info.get("engine", "SQLite File Database")
+    cloud_connected = False
+    fallback_reason = None
+
+    db_url = os.environ.get("DATABASE_URL")
+    if db_url:
+        now = time.time()
+        if (now - _PG_PROBE_CACHE["checked_at"]) > 30.0 or _PG_PROBE_CACHE["connected"] is None:
+            try:
+                from experiments.storage import _get_pg_connection
+                conn = _get_pg_connection(db_url)
+                conn.close()
+                _PG_PROBE_CACHE.update({"checked_at": now, "connected": True, "reason": None})
+            except Exception as exc:
+                _PG_PROBE_CACHE.update({"checked_at": now, "connected": False, "reason": str(exc).splitlines()[0]})
+        cloud_connected = bool(_PG_PROBE_CACHE["connected"])
+        if cloud_connected:
+            actual_mode = "CLOUD_MODE"
+            actual_engine = "PostgreSQL / Supabase"
+        else:
+            actual_mode = "LOCAL_FALLBACK"
+            actual_engine = "SQLite File Database (Cloud Fallback)"
+            fallback_reason = _PG_PROBE_CACHE["reason"]
+
     exps = list_experiments()
     return {
         **info,
+        "actual_mode": actual_mode,
+        "actual_engine": actual_engine,
+        "cloud_connected": cloud_connected,
+        "fallback_reason": fallback_reason,
         "total_experiments": len(exps),
         "sqlite_db_abs_path": os.path.abspath(DEFAULT_DB_PATH),
         "db_filename": "lab_experiments.db",
@@ -1811,16 +2401,38 @@ def delete_single_experiment(
     return {"status": "success", "message": f"Experiment '{experiment_id}' deleted successfully."}
 
 
+def _opt_float(val: Any) -> Optional[float]:
+    if val is None or val == "":
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_int(val: Any) -> Optional[int]:
+    if val is None or val == "":
+        return None
+    try:
+        return int(float(val))
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_str(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s if s else None
+
+
 @app.post("/api/experiments")
 def create_or_update_experiment(
     req: ExperimentCreateRequest,
     current_user: Dict[str, Any] = Depends(require_authenticated_user),
 ):
-    """Record or update a laboratory experiment with synthesis parameters and measurements."""
-    import uuid
-    from datetime import datetime
+    """Record or update a laboratory experiment with synthesis parameters, observations, and measurements."""
     now_iso = datetime.now().isoformat()
-    exp_id = f"EXP-{uuid.uuid4().hex[:8].upper()}"
 
     mn = req.mn_ratio if req.mn_ratio is not None else (req.mn_frac if req.mn_frac is not None else 0.65)
     fe = req.fe_ratio if req.fe_ratio is not None else (req.fe_frac if req.fe_frac is not None else 0.26)
@@ -1839,30 +2451,42 @@ def create_or_update_experiment(
             detail=f"M2 occupancy invalid ({cb.m2_occupancy:.4f} != 1.0000). Adjust cation fractions.",
         )
 
-    calc_temp = req.sintering_temp_c
-    calc_time = req.sintering_time_h
-    exp_notes = req.notes or ""
-    synth_obs = ""
-    if req.synthesis_data:
-        calc_temp = req.synthesis_data.get("calcination_temp_c", calc_temp)
-        calc_time = req.synthesis_data.get("calcination_duration_h", calc_time)
-        synth_obs = req.synthesis_data.get("observations", "")
+    syn_in = req.synthesis_data or {}
+    char_in = req.characterization_data or {}
+    elec_in = req.electrochemical_data or {}
+
+    calc_temp = _opt_float(syn_in.get("calcination_temp_c", req.sintering_temp_c))
+    calc_time = _opt_float(syn_in.get("calcination_duration_h", req.sintering_time_h))
+    synth_obs = _opt_str(syn_in.get("observations"))
+    exp_notes = (req.notes or "").strip()
     if not exp_notes and synth_obs:
         exp_notes = synth_obs
 
-    phases = req.xrd_phase_purity
-    if req.characterization_data:
-        phases = req.characterization_data.get("impurity_phases", phases)
+    phases = _opt_str(char_in.get("impurity_phases", req.xrd_phase_purity))
 
-    cap01 = req.measured_cap_0_1c
-    retention = req.measured_retention
-    cycles = req.measured_cycles
-    elec_notes = ""
-    if req.electrochemical_data:
-        cap01 = req.electrochemical_data.get("initial_discharge_cap", cap01)
-        retention = req.electrochemical_data.get("capacity_retention_pct", retention)
-        cycles = req.electrochemical_data.get("cycle_life_cycles", cycles)
-        elec_notes = req.electrochemical_data.get("notes", "")
+    # Resolve 0.1C capacity cleanly across cap_0_1c, initial_discharge_cap, and measured_cap_0_1c
+    cap_0_1c = _opt_float(elec_in.get("cap_0_1c"))
+    initial_cap = _opt_float(elec_in.get("initial_discharge_cap"))
+    if cap_0_1c is None:
+        cap_0_1c = initial_cap if initial_cap is not None else _opt_float(req.measured_cap_0_1c)
+    if initial_cap is None:
+        initial_cap = cap_0_1c
+
+    cap_0_05c = _opt_float(elec_in.get("cap_0_05c", req.measured_cap_0_05c))
+
+    cap_1c = _opt_float(elec_in.get("cap_1c"))
+    if cap_1c is None:
+        cap_1c = _opt_float(req.measured_cap_1c)
+
+    cap_5c = _opt_float(elec_in.get("cap_5c", req.measured_cap_5c))
+    ice_pct = _opt_float(elec_in.get("initial_coulombic_efficiency", req.measured_ice))
+
+    retention = _opt_float(elec_in.get("capacity_retention_pct", req.measured_retention))
+    retention_25 = _opt_float(elec_in.get("retention_25c_pct"))
+    if retention_25 is None and retention is not None:
+        retention_25 = retention
+    cycles = _opt_int(elec_in.get("cycle_life_cycles", req.measured_cycles))
+    elec_notes = _opt_str(elec_in.get("notes"))
 
     formula = req.generated_formula
     if not formula:
@@ -1870,19 +2494,58 @@ def create_or_update_experiment(
         formula = form.formula_string
 
     synth_data = ActualSynthesisData(
+        metal_precursors=_opt_str(syn_in.get("metal_precursors")),
+        precursor_mass_g=_opt_float(syn_in.get("precursor_mass_g")),
+        precipitating_agent=_opt_str(syn_in.get("precipitating_agent")),
+        reaction_ph=_opt_float(syn_in.get("reaction_ph")),
+        reaction_temp_c=_opt_float(syn_in.get("reaction_temp_c")),
+        reaction_time_h=_opt_float(syn_in.get("reaction_time_h")),
         calcination_temp_c=calc_temp,
         calcination_duration_h=calc_time,
-        observations=synth_obs or exp_notes,
+        calcination_atmosphere=_opt_str(syn_in.get("calcination_atmosphere")),
+        yield_pct=_opt_float(syn_in.get("yield_pct")),
+        observations=synth_obs or (exp_notes if exp_notes else None),
     )
+
     char_data = ActualCharacterizationData(
+        xrd_phase_purity_pct=_opt_float(char_in.get("xrd_phase_purity_pct")),
+        lattice_param_a=_opt_float(char_in.get("lattice_param_a")),
+        lattice_param_b=_opt_float(char_in.get("lattice_param_b")),
+        lattice_param_c=_opt_float(char_in.get("lattice_param_c")),
+        unit_cell_volume=_opt_float(char_in.get("unit_cell_volume")),
         impurity_phases=phases,
+        antisite_defects_pct=_opt_float(char_in.get("antisite_defects_pct")),
+        sem_morphology=_opt_str(char_in.get("sem_morphology")),
+        particle_size_nm=_opt_float(char_in.get("particle_size_nm")),
+        bet_surface_area_m2g=_opt_float(char_in.get("bet_surface_area_m2g")),
+        electrical_conductivity_scm=_opt_float(char_in.get("electrical_conductivity_scm")),
+        tap_density_gcm3=_opt_float(char_in.get("tap_density_gcm3")),
+        notes=_opt_str(char_in.get("notes")),
     )
-    elec_data = ActualElectrochemicalData(
-        initial_discharge_cap=cap01,
-        capacity_retention_pct=retention,
-        cycle_life_cycles=cycles,
-        notes=elec_notes or exp_notes,
-    )
+
+    elec_data = None
+    if req.electrochemical_data is not None or any(
+        v is not None for v in (cap_0_05c, cap_0_1c, cap_1c, cap_5c, ice_pct, retention, cycles)
+    ):
+        elec_data = ActualElectrochemicalData(
+            cap_0_02c=_opt_float(elec_in.get("cap_0_02c")),
+            cap_0_05c=cap_0_05c,
+            cap_0_1c=cap_0_1c,
+            cap_1c=cap_1c,
+            cap_2c=_opt_float(elec_in.get("cap_2c")),
+            cap_4c=_opt_float(elec_in.get("cap_4c")),
+            cap_5c=cap_5c,
+            voltage_min=_opt_float(elec_in.get("voltage_min")),
+            voltage_max=_opt_float(elec_in.get("voltage_max")),
+            initial_discharge_cap=initial_cap,
+            initial_coulombic_efficiency=ice_pct,
+            cycle_life_cycles=cycles,
+            capacity_retention_pct=retention,
+            retention_25c_pct=retention_25,
+            retention_55c_pct=_opt_float(elec_in.get("retention_55c_pct")),
+            retention_minus20c_pct=_opt_float(elec_in.get("retention_minus20c_pct")),
+            notes=elec_notes or (exp_notes if exp_notes else None),
+        )
 
     status_str = (req.status or "SYNTHESIS_PLANNED").upper().strip()
     if status_str in ("PLANNED", "SYNTHESIS_PLANNED"):
@@ -1900,15 +2563,19 @@ def create_or_update_experiment(
         exp_id = existing_exp.experiment_id
         created_iso = existing_exp.created_at
         existing_images = existing_exp.characterization_images or []
+        existing_files = existing_exp.characterization_files or []
     else:
         exp_id = req.experiment_id or f"EXP-{uuid.uuid4().hex[:8].upper()}"
         created_iso = now_iso
         existing_images = []
+        existing_files = []
 
     images_to_save = req.characterization_images if req.characterization_images is not None else existing_images
+    files_to_save = req.characterization_files if req.characterization_files is not None else existing_files
 
     exp = LabExperiment(
         experiment_id=exp_id,
+        experiment_name=(req.experiment_name or "").strip(),
         sample_id=req.sample_id,
         created_at=created_iso,
         updated_at=now_iso,
@@ -1921,22 +2588,59 @@ def create_or_update_experiment(
         fe_frac=fe,
         dopants=dopants_dicts,
         carbon_wt_pct=carbon,
-        cnt_wt_pct=0.0,
-        mgo_enabled=False,
+        cnt_wt_pct=float(req.cnt_wt_pct or 0.0),
+        mgo_enabled=bool(req.mgo_enabled),
         synthesis_route=route,
         synthesis_data=synth_data,
         characterization_data=char_data,
         electrochemical_data=elec_data,
         characterization_images=images_to_save,
+        characterization_files=files_to_save,
+        verified_for_ml=(
+            bool(req.verified_for_ml)
+            and current_user.get("role") in ("researcher", "admin")
+            and exp_status in (
+                ExperimentStatus.ELECTROCHEMICAL_TESTED,
+                ExperimentStatus.EXPERIMENTALLY_VALIDATED,
+            )
+        ),
+        prediction_log_id=req.prediction_log_id,
     )
+
+    val_report = validate_lab_experiment(exp)
+    if not val_report.is_valid:
+        raise HTTPException(
+            status_code=422,
+            detail="Experiment validation failed: " + "; ".join(val_report.errors),
+        )
 
     try:
         saved_id = save_experiment(exp)
+        ml_sync_status = None
+        if exp.verified_for_ml:
+            try:
+                ml_sync_status = sync_verified_experiment_to_training(
+                    experiment_id=saved_id,
+                    verified_by=current_user.get("email", "researcher"),
+                )
+            except Exception as sync_exc:
+                ml_sync_status = {"status": "skipped", "reason": str(sync_exc)}
+        try:
+            from copilot.engine import reload_copilot_index
+            reload_copilot_index()
+        except Exception:
+            pass
         return {
             "experiment_id": saved_id,
+            "experiment_name": exp.experiment_name,
             "sample_id": req.sample_id,
             "status": exp.status.value,
+            "verified_for_ml": exp.verified_for_ml,
+            "ml_sync_status": ml_sync_status,
             "characterization_images": exp.characterization_images,
+            "characterization_files": exp.characterization_files,
+            "validation_warnings": val_report.warnings,
+            "experiment": exp.to_dict(),
             "message": f"Experiment '{saved_id}' saved successfully.",
         }
     except Exception as exc:
@@ -2032,30 +2736,71 @@ async def upload_experiment_characterization_image(
     rel_path = f"experiments/{unique_name}"
 
     storage_res = save_file(content, rel_path, file.content_type)
+    parsed_char = parse_characterization_bytes(
+        content=content,
+        filename=file.filename,
+        declared_type=image_type or "SEM Micrograph",
+        mime_type=storage_res.get("content_type") or file.content_type,
+        notes=notes or "",
+    )
+
+    exp = load_experiment(experiment_id)
+    artifact_rec = upsert_characterization_artifact(
+        {
+            "experiment_id": exp.experiment_id if exp else None,
+            "sample_id": exp.sample_id if exp else None,
+            "modality": parsed_char["modality"],
+            "original_filename": file.filename,
+            "storage_path": rel_path,
+            "storage_bucket": storage_res.get("bucket") or "ecmt-uploads",
+            "storage_verified": bool(storage_res.get("persistent_cloud", False)),
+            "sha256": parsed_char["sha256"],
+            "mime_type": parsed_char["mime_type"],
+            "size_bytes": len(content),
+            "parsed_features": parsed_char["parsed_features"],
+            "summary_text": parsed_char["summary_text"],
+            "extraction_method": parsed_char["extraction_method"],
+            "validation_status": "unverified",
+            "provenance_source": "experiment_image_upload",
+            "notes": notes or "",
+            "created_by": current_user.get("email", "researcher"),
+        }
+    )
 
     image_record = {
+        "artifact_id": artifact_rec.get("artifact_id"),
+        "modality": parsed_char["modality"],
         "url": storage_res["url"],
         "filename": unique_name,
         "original_filename": file.filename,
         "image_type": image_type or "Characterization Micrograph",
         "notes": notes or "",
         "size_bytes": len(content),
+        "sha256": parsed_char["sha256"],
+        "parsed_features": parsed_char["parsed_features"],
+        "summary_text": parsed_char["summary_text"],
+        "validation_status": "unverified",
         "uploaded_at": datetime.now().isoformat(),
         "storage_mode": storage_res.get("storage_mode", "local"),
         "persistent_cloud": storage_res.get("persistent_cloud", False),
     }
 
     # Associate with existing experiment if valid experiment_id
-    exp = load_experiment(experiment_id)
     if exp:
         if not hasattr(exp, "characterization_images") or exp.characterization_images is None:
             exp.characterization_images = []
         exp.characterization_images.append(image_record)
         save_experiment(exp)
+        try:
+            from copilot.engine import reload_copilot_index
+            reload_copilot_index()
+        except Exception:
+            pass
 
     return {
         "status": "success",
         "image_record": image_record,
+        "artifact": artifact_rec,
         "experiment_id": experiment_id,
         "message": f"Image successfully associated with experiment '{experiment_id}'.",
     }
@@ -2087,6 +2832,175 @@ def delete_experiment_characterization_image(
         "status": "success",
         "removed": original_count - len(exp.characterization_images),
         "remaining_images": len(exp.characterization_images),
+    }
+
+
+@app.post("/api/upload/experiment-file")
+async def upload_experiment_characterization_file(
+    file: UploadFile = File(...),
+    experiment_id: str = Form(...),
+    file_category: str = Form("Characterization Data"),
+    notes: Optional[str] = Form(""),
+    current_user: Dict[str, Any] = Depends(require_authenticated_user),
+):
+    """
+    Upload a characterization file (XRD raw CSV/XY/PDF, EIS data, cycling logs, reports),
+    associate it with a specific experiment record, and persist the reference.
+    """
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No filename provided.")
+
+    ext = Path(file.filename).suffix.lower()
+    if ext not in ALLOWED_CHAR_FILE_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_CHAR_FILE_EXTS))}",
+        )
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds maximum allowed size of 25MB ({len(content)/(1024*1024):.1f} MB).",
+        )
+
+    clean_base = sanitize_filename(Path(file.filename).stem)
+    unique_name = f"expfile_{experiment_id}_{clean_base}_{uuid.uuid4().hex[:6]}{ext}"
+    rel_path = f"experiments/files/{unique_name}"
+
+    storage_res = save_file(content, rel_path, file.content_type)
+    parsed_char = parse_characterization_bytes(
+        content=content,
+        filename=file.filename,
+        declared_type=file_category or "Characterization Data",
+        mime_type=storage_res.get("content_type") or file.content_type,
+        notes=notes or "",
+    )
+
+    exp = load_experiment(experiment_id)
+    artifact_rec = upsert_characterization_artifact(
+        {
+            "experiment_id": exp.experiment_id if exp else None,
+            "sample_id": exp.sample_id if exp else None,
+            "modality": parsed_char["modality"],
+            "original_filename": file.filename,
+            "storage_path": rel_path,
+            "storage_bucket": storage_res.get("bucket") or "ecmt-uploads",
+            "storage_verified": bool(storage_res.get("persistent_cloud", False)),
+            "sha256": parsed_char["sha256"],
+            "mime_type": parsed_char["mime_type"],
+            "size_bytes": len(content),
+            "parsed_features": parsed_char["parsed_features"],
+            "summary_text": parsed_char["summary_text"],
+            "extraction_method": parsed_char["extraction_method"],
+            "validation_status": "unverified",
+            "provenance_source": "experiment_file_upload",
+            "notes": notes or "",
+            "created_by": current_user.get("email", "researcher"),
+        }
+    )
+
+    file_record = {
+        "artifact_id": artifact_rec.get("artifact_id"),
+        "modality": parsed_char["modality"],
+        "url": storage_res["url"],
+        "filename": unique_name,
+        "original_filename": file.filename,
+        "file_category": file_category or "Characterization Data",
+        "notes": notes or "",
+        "size_bytes": len(content),
+        "sha256": parsed_char["sha256"],
+        "parsed_features": parsed_char["parsed_features"],
+        "summary_text": parsed_char["summary_text"],
+        "validation_status": "unverified",
+        "content_type": storage_res.get("content_type") or file.content_type or "application/octet-stream",
+        "uploaded_at": datetime.now().isoformat(),
+        "storage_mode": storage_res.get("storage_mode", "local"),
+        "persistent_cloud": storage_res.get("persistent_cloud", False),
+    }
+
+    if exp:
+        if not hasattr(exp, "characterization_files") or exp.characterization_files is None:
+            exp.characterization_files = []
+        exp.characterization_files.append(file_record)
+        save_experiment(exp)
+        try:
+            from copilot.engine import reload_copilot_index
+            reload_copilot_index()
+        except Exception:
+            pass
+
+    return {
+        "status": "success",
+        "file_record": file_record,
+        "artifact": artifact_rec,
+        "experiment_id": experiment_id,
+        "message": f"Characterization file associated with experiment '{experiment_id}'.",
+    }
+
+
+@app.get("/api/experiments/{experiment_id}/characterization")
+def get_experiment_characterization_artifacts(
+    experiment_id: str,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Return structured multimodal characterization artifacts linked to an experiment."""
+    items = list_characterization_artifacts(experiment_id=experiment_id)
+    return {"experiment_id": experiment_id, "count": len(items), "artifacts": items}
+
+
+@app.post("/api/experiments/characterization/{artifact_id}/verify")
+def verify_experiment_characterization_artifact(
+    artifact_id: str,
+    req: CharacterizationVerifyRequest,
+    current_user: Dict[str, Any] = Depends(require_researcher_user),
+):
+    """Verify or reject extracted multimodal characterization features and refresh Copilot retrieval."""
+    try:
+        updated = verify_characterization_artifact(
+            artifact_id=artifact_id,
+            validation_status=req.validation_status,
+            notes=req.notes,
+            summary_text=req.summary_text,
+            parsed_features_patch=req.parsed_features_patch,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Characterization artifact '{artifact_id}' not found.")
+
+    try:
+        from copilot.engine import reload_copilot_index
+        reload_copilot_index()
+    except Exception:
+        pass
+    return {"status": "success", "artifact": updated}
+
+
+@app.delete("/api/upload/experiment-file")
+def delete_experiment_characterization_file(
+    req: DeleteExperimentImageRequest,
+    current_user: Dict[str, Any] = Depends(require_authorized_user),
+):
+    """Remove a characterization file attachment from an experiment record."""
+    exp = load_experiment(req.experiment_id)
+    if not exp:
+        raise HTTPException(status_code=404, detail=f"Experiment '{req.experiment_id}' not found.")
+
+    original_count = len(exp.characterization_files or [])
+    exp.characterization_files = [
+        f for f in (exp.characterization_files or [])
+        if f.get("url") != req.image_url
+    ]
+
+    save_experiment(exp)
+    return {
+        "status": "success",
+        "removed": original_count - len(exp.characterization_files),
+        "remaining_files": len(exp.characterization_files),
     }
 
 
@@ -2174,19 +3088,37 @@ def compare_target_with_literature_and_experiment(
     ml_cap_0_1c = None
     ml_ret = None
     try:
-        from models.ml.evaluator import predict_composition_performance
+        from models.ml.predictor import predict_composition_performance
+        c_temp = (
+            exp.synthesis_data.calcination_temp_c
+            if (exp and exp.synthesis_data and exp.synthesis_data.calcination_temp_c is not None)
+            else 650.0
+        )
+        c_time = (
+            exp.synthesis_data.calcination_duration_h
+            if (exp and exp.synthesis_data and exp.synthesis_data.calcination_duration_h is not None)
+            else 6.0
+        )
         preds = predict_composition_performance(
             mn_ratio=eff_mn,
             fe_ratio=eff_fe,
             dopants=dopants,
             carbon_wt=exp.carbon_wt_pct if exp else 2.0,
-            calc_temp=exp.synthesis_data.calcination_temp_c if (exp and exp.synthesis_data) else 650,
-            calc_time=exp.synthesis_data.calcination_duration_h if (exp and exp.synthesis_data) else 6.0,
+            calc_temp=c_temp,
+            calc_time=c_time,
             molar_mass=formula.molar_mass,
         )
-        if "predictions" in preds:
-            ml_cap_0_1c = preds["predictions"].get("0_1C_capacity")
-            ml_ret = preds["predictions"].get("capacity_retention")
+        pred_map = preds.get("predictions", {}) if isinstance(preds, dict) else {}
+        cap_entry = pred_map.get("0_1C_capacity")
+        ret_entry = pred_map.get("capacity_retention")
+        if isinstance(cap_entry, dict):
+            ml_cap_0_1c = cap_entry.get("predicted_value")
+        elif isinstance(cap_entry, (int, float)):
+            ml_cap_0_1c = float(cap_entry)
+        if isinstance(ret_entry, dict):
+            ml_ret = ret_entry.get("predicted_value")
+        elif isinstance(ret_entry, (int, float)):
+            ml_ret = float(ret_entry)
     except Exception:
         pass
 
@@ -2216,11 +3148,21 @@ def compare_target_with_literature_and_experiment(
 
     if exp:
         if exp.electrochemical_data:
-            if exp.electrochemical_data.initial_discharge_cap is not None:
-                exp_cap = exp.electrochemical_data.initial_discharge_cap
+            raw_cap_01 = (
+                exp.electrochemical_data.cap_0_1c
+                if exp.electrochemical_data.cap_0_1c is not None
+                else exp.electrochemical_data.initial_discharge_cap
+            )
+            if raw_cap_01 is not None:
+                exp_cap = raw_cap_01
                 is_performed = True
-            if exp.electrochemical_data.capacity_retention_pct is not None:
-                exp_ret = exp.electrochemical_data.capacity_retention_pct
+            raw_ret = (
+                exp.electrochemical_data.capacity_retention_pct
+                if exp.electrochemical_data.capacity_retention_pct is not None
+                else exp.electrochemical_data.retention_25c_pct
+            )
+            if raw_ret is not None:
+                exp_ret = raw_ret
                 is_performed = True
 
         if exp.characterization_data and exp.characterization_data.impurity_phases:

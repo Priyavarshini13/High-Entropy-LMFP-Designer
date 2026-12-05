@@ -21,32 +21,70 @@ ARTIFACTS_DIR = os.path.join(os.path.dirname(__file__), "artifacts")
 
 _MODELS_CACHE = None
 _METADATA_CACHE = None
+_ACTIVE_VERSION_ID_CACHE = None
+
+
+def invalidate_model_cache() -> None:
+    """Clear in-memory loaded models so promotions/rollbacks take effect immediately."""
+    global _MODELS_CACHE, _METADATA_CACHE, _ACTIVE_VERSION_ID_CACHE
+    _MODELS_CACHE = None
+    _METADATA_CACHE = None
+    _ACTIVE_VERSION_ID_CACHE = None
+
 
 def load_trained_models(artifacts_dir: str = ARTIFACTS_DIR) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
     Load serialized model artifacts and metadata JSON into memory.
+    When `artifacts_dir` is the default production directory, dynamically loads
+    the currently active approved version from the ML version registry (caching
+    by version ID and falling back safely to baseline artifacts if unseeded).
     """
-    global _MODELS_CACHE, _METADATA_CACHE
-    
+    global _MODELS_CACHE, _METADATA_CACHE, _ACTIVE_VERSION_ID_CACHE
+
+    use_registry = os.path.abspath(artifacts_dir) == os.path.abspath(ARTIFACTS_DIR)
+    if use_registry:
+        try:
+            from models.ml.registry import load_active_version_bundle
+            from models.ml.storage import get_active_model_version
+
+            active = get_active_model_version()
+            active_vid = active["version_id"] if active else None
+            if (
+                _MODELS_CACHE is not None
+                and _METADATA_CACHE is not None
+                and _ACTIVE_VERSION_ID_CACHE == active_vid
+                and active_vid is not None
+            ):
+                return _MODELS_CACHE, _METADATA_CACHE
+
+            vid, models, metadata = load_active_version_bundle()
+            metadata = dict(metadata)
+            metadata.setdefault("active_version_id", vid)
+            _MODELS_CACHE = models
+            _METADATA_CACHE = metadata
+            _ACTIVE_VERSION_ID_CACHE = vid
+            return models, metadata
+        except Exception:
+            # Safe fallback to direct baseline directory read when registry isn't used
+            pass
+
     meta_path = os.path.join(artifacts_dir, "ml_metadata.json")
     if not os.path.exists(meta_path):
         # Auto-train if artifacts are missing
         from models.ml.trainer import train_all_models
         csv_file = os.path.abspath(os.path.join(artifacts_dir, "..", "..", "..", "data", "literature_reference.csv"))
-        train_all_models(csv_file)
-        
+        train_all_models(csv_file, artifacts_dir=artifacts_dir)
+
     with open(meta_path, "r") as f:
         metadata = json.load(f)
-        
+
     models = {}
     for t_key, t_meta in metadata.get("targets", {}).items():
         if t_meta.get("status") == "trained":
             model_path = os.path.join(artifacts_dir, f"model_{t_key}.joblib")
             if os.path.exists(model_path):
                 models[t_key] = joblib.load(model_path)
-                
-    _MODELS_CACHE = models
-    _METADATA_CACHE = metadata
+
     return models, metadata
 
 def predict_composition_performance(
@@ -131,9 +169,11 @@ def predict_composition_performance(
         "dopant_count": dopant_count,
         "coverage_warnings": coverage_warnings,
         "metadata": {
+            "active_version_id": metadata.get("active_version_id", "v1.0.0-literature"),
             "model_type": metadata.get("model_type"),
             "validation_strategy": metadata.get("validation_strategy"),
             "total_literature_records": metadata.get("total_records"),
-            "total_papers": metadata.get("total_papers")
+            "total_papers": metadata.get("total_papers"),
+            "dataset_summary": metadata.get("dataset_summary"),
         }
     }

@@ -16,6 +16,98 @@ const API_BASE_URL =
     ? window.location.origin
     : "http://127.0.0.1:8000";
 
+export function buildPrivateFileEndpointUrl(rawUrl?: string | null): string {
+  if (!rawUrl) return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("data:") ||
+    trimmed.startsWith("blob:")
+  ) {
+    return trimmed;
+  }
+  const normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return `${API_BASE_URL}${normalizedPath}`;
+}
+
+export function isProtectedBackendFileUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl) return false;
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith("data:") || trimmed.startsWith("blob:")) return false;
+  if (trimmed.startsWith("/api/storage/file/") || trimmed.startsWith("/uploads/")) {
+    return true;
+  }
+  return (
+    trimmed.startsWith(`${API_BASE_URL}/api/storage/file/`) ||
+    trimmed.startsWith(`${API_BASE_URL}/uploads/`)
+  );
+}
+
+export async function fetchAuthenticatedFileBlob(
+  rawUrl: string,
+  signal?: AbortSignal
+): Promise<Blob> {
+  const endpointUrl = buildPrivateFileEndpointUrl(rawUrl);
+  const token =
+    typeof window !== "undefined" ? localStorage.getItem("ecmt_session_token") : null;
+  const headers: Record<string, string> = token
+    ? { Authorization: `Bearer ${token}` }
+    : {};
+
+  const response = await fetch(endpointUrl, { headers, signal });
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new Error("Session expired or unauthorized. Please sign in again to access private files.");
+    }
+    if (response.status === 403) {
+      throw new Error("Insufficient permissions to access this private research file.");
+    }
+    let detail = `Failed to load file (HTTP ${response.status})`;
+    try {
+      const errJson = await response.json();
+      if (errJson?.detail) detail = String(errJson.detail);
+    } catch {
+      // keep HTTP fallback message
+    }
+    throw new Error(detail);
+  }
+  return response.blob();
+}
+
+export async function downloadAuthenticatedFile(
+  rawUrl: string,
+  filename?: string
+): Promise<void> {
+  if (!rawUrl) return;
+  if (isProtectedBackendFileUrl(rawUrl)) {
+    const blob = await fetchAuthenticatedFileBlob(rawUrl);
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = filename || "characterization_file";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    }
+    return;
+  }
+
+  const resolved = buildPrivateFileEndpointUrl(rawUrl);
+  const link = document.createElement("a");
+  link.href = resolved;
+  if (filename) link.download = filename;
+  link.target = "_blank";
+  link.rel = "noreferrer";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
 export interface Dopant {
   symbol: string;
   fraction: number;
@@ -38,6 +130,15 @@ export interface DashboardData {
       sample_count: number;
       metrics: Record<string, any>;
     }[];
+    trained_models_count?: number;
+    active_version_id?: string;
+    continuous_learning?: {
+      new_eligible_records: number;
+      threshold_records: number;
+      new_independent_groups: number;
+      threshold_groups: number;
+      threshold_reached: boolean;
+    } | null;
     architecture: string;
   };
   review_queue: {
@@ -389,6 +490,7 @@ export interface VerificationMatricesResponse {
 }
 
 export interface PredictionResult {
+  prediction_id?: string;
   formula_string: string;
   molar_mass: number;
   predictions: Record<
@@ -409,6 +511,12 @@ export interface PredictionResult {
   >;
   dopant_count: number;
   coverage_warnings: string[];
+  advantage_analysis?: {
+    verdict: string;
+    headline: string;
+    reasons: string[];
+    matched_verified_lab_records: number;
+  };
   metadata: Record<string, any>;
 }
 
@@ -548,6 +656,7 @@ export interface ExportPreview {
 }
 
 export interface CopilotResponse {
+  interaction_id?: string | null;
   response: string;
   direct_answer?: string;
   explanation?: string;
@@ -606,43 +715,111 @@ export interface UploadedCopilotDoc {
 }
 
 export interface ExperimentImageRecord {
+  artifact_id?: string;
+  modality?: string;
   url: string;
   filename: string;
   original_filename: string;
   image_type?: string;
   notes?: string;
   size_bytes?: number;
+  sha256?: string;
+  parsed_features?: Record<string, any>;
+  summary_text?: string;
+  validation_status?: string;
   uploaded_at?: string;
+  storage_mode?: string;
+  persistent_cloud?: boolean;
+}
+
+export interface ExperimentFileRecord {
+  artifact_id?: string;
+  modality?: string;
+  url: string;
+  filename: string;
+  original_filename: string;
+  file_category?: string;
+  notes?: string;
+  size_bytes?: number;
+  sha256?: string;
+  parsed_features?: Record<string, any>;
+  summary_text?: string;
+  validation_status?: string;
+  content_type?: string;
+  uploaded_at?: string;
+  storage_mode?: string;
+  persistent_cloud?: boolean;
 }
 
 export interface ExperimentRecord {
   experiment_id: string;
+  experiment_name?: string;
   sample_id: string;
   created_at: string;
   updated_at: string;
   operator: string;
   batch_id: string;
+  notes?: string;
   status: string;
   generated_formula: string;
   mn_frac: number;
   fe_frac: number;
   dopants: Dopant[];
   carbon_wt_pct: number;
+  cnt_wt_pct?: number;
+  mgo_enabled?: boolean;
   synthesis_route: string;
   synthesis_data?: {
-    calcination_temp_c?: number;
-    calcination_duration_h?: number;
-    observations?: string;
+    metal_precursors?: string | null;
+    precursor_mass_g?: number | null;
+    precipitating_agent?: string | null;
+    reaction_ph?: number | null;
+    reaction_temp_c?: number | null;
+    reaction_time_h?: number | null;
+    calcination_temp_c?: number | null;
+    calcination_duration_h?: number | null;
+    calcination_atmosphere?: string | null;
+    yield_pct?: number | null;
+    observations?: string | null;
   };
   electrochemical_data?: {
-    initial_discharge_cap?: number;
-    capacity_retention_pct?: number;
-    cycle_life_cycles?: number;
+    cap_0_02c?: number | null;
+    cap_0_05c?: number | null;
+    cap_0_1c?: number | null;
+    cap_1c?: number | null;
+    cap_2c?: number | null;
+    cap_4c?: number | null;
+    cap_5c?: number | null;
+    voltage_min?: number | null;
+    voltage_max?: number | null;
+    initial_discharge_cap?: number | null;
+    initial_coulombic_efficiency?: number | null;
+    cycle_life_cycles?: number | null;
+    capacity_retention_pct?: number | null;
+    retention_25c_pct?: number | null;
+    retention_55c_pct?: number | null;
+    retention_minus20c_pct?: number | null;
+    notes?: string | null;
   };
+  verified_for_ml?: boolean;
+  prediction_log_id?: string | null;
   characterization_data?: {
-    impurity_phases?: string;
+    xrd_phase_purity_pct?: number | null;
+    lattice_param_a?: number | null;
+    lattice_param_b?: number | null;
+    lattice_param_c?: number | null;
+    unit_cell_volume?: number | null;
+    impurity_phases?: string | null;
+    antisite_defects_pct?: number | null;
+    sem_morphology?: string | null;
+    particle_size_nm?: number | null;
+    bet_surface_area_m2g?: number | null;
+    electrical_conductivity_scm?: number | null;
+    tap_density_gcm3?: number | null;
+    notes?: string | null;
   };
   characterization_images?: ExperimentImageRecord[];
+  characterization_files?: ExperimentFileRecord[];
 }
 
 // ---------------------------------------------------------------------------
@@ -940,6 +1117,45 @@ export const api = {
       }
     ),
 
+  uploadExperimentFile: async (
+    file: File,
+    experimentId: string,
+    fileCategory: string = "Characterization Data",
+    notes: string = ""
+  ): Promise<{
+    status: string;
+    file_record: ExperimentFileRecord;
+    experiment_id: string;
+    message: string;
+  }> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("experiment_id", experimentId);
+    formData.append("file_category", fileCategory);
+    formData.append("notes", notes);
+    const token = typeof window !== "undefined" ? localStorage.getItem("ecmt_session_token") : null;
+    const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+    const res = await fetch(`${API_BASE_URL}/api/upload/experiment-file`, {
+      method: "POST",
+      headers: authHeaders,
+      body: formData,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: "Characterization file upload failed" }));
+      throw new Error(err.detail || `Upload failed with HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
+  deleteExperimentFile: async (experimentId: string, fileUrl: string) =>
+    request<{ status: string; removed: number; remaining_files: number }>(
+      "/api/upload/experiment-file",
+      {
+        method: "DELETE",
+        body: JSON.stringify({ experiment_id: experimentId, image_url: fileUrl }),
+      }
+    ),
+
   uploadLiteratureSupporting: async (
     file: File,
     paperId: string = "",
@@ -977,6 +1193,11 @@ export const api = {
     request<{
       mode: string;
       engine: string;
+      actual_mode?: string;
+      actual_engine?: string;
+      cloud_connected?: boolean;
+      fallback_reason?: string | null;
+      connection?: string;
       db_path?: string;
       sqlite_db_abs_path?: string;
       db_filename: string;
@@ -991,13 +1212,18 @@ export const api = {
     }),
 
   createExperiment: (payload: any) =>
-    request<{ experiment_id: string; sample_id: string; message: string; status?: string }>(
-      "/api/experiments",
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
-      }
-    ),
+    request<{
+      experiment_id: string;
+      experiment_name?: string;
+      sample_id: string;
+      message: string;
+      status?: string;
+      validation_warnings?: string[];
+      experiment?: ExperimentRecord;
+    }>("/api/experiments", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   compareExperiment: (payload: {
     mn_ratio: number;
@@ -1156,5 +1382,125 @@ export const api = {
       };
     }>("/api/auth/guest", {
       method: "POST",
+    }),
+
+  // Hybrid Continuous Learning & ML Model Registry APIs
+  getMLContinuousLearningStatus: () => request<any>("/api/ml/status"),
+
+  getMLStorageHealth: () => request<any>("/api/ml/storage-health"),
+
+  updateMLConfig: (payload: {
+    min_new_records?: number;
+    min_new_groups?: number;
+    auto_trigger_enabled?: boolean;
+    max_mae_regression_pct?: number;
+  }) =>
+    request<any>("/api/ml/config", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getMLTrainingData: (eligibleOnly = false) =>
+    request<{ count: number; records: any[] }>(
+      `/api/ml/training-data?eligible_only=${eligibleOnly ? "true" : "false"}`
+    ),
+
+  getMLTemplateDownloadUrl: (fmt: "csv" | "xlsx" = "csv") =>
+    `${API_BASE_URL}/api/ml/training-data/template?fmt=${fmt}`,
+
+  ingestManualMLRecord: (payload: Record<string, any>) =>
+    request<any>("/api/ml/training-data/manual", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  uploadMLTrainingDataset: async (file: File, dryRun = false): Promise<any> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("dry_run", dryRun ? "true" : "false");
+    const token = typeof window !== "undefined" ? localStorage.getItem("ecmt_session_token") : null;
+    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    const res = await fetch(`${API_BASE_URL}/api/ml/training-data/upload`, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.detail || `HTTP ${res.status}: Upload failed`);
+    }
+    return data;
+  },
+
+  submitMLPredictionOutcome: (payload: Record<string, any>) =>
+    request<any>("/api/ml/outcomes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  verifyExperimentForML: (experimentId: string) =>
+    request<any>(`/api/ml/experiments/${encodeURIComponent(experimentId)}/verify`, {
+      method: "POST",
+    }),
+
+  triggerMLRetrain: (triggerType: "manual" | "threshold" = "manual") =>
+    request<any>("/api/ml/retrain", {
+      method: "POST",
+      body: JSON.stringify({ trigger_type: triggerType }),
+    }),
+
+  getMLRetrainJob: (runId: string) =>
+    request<any>(`/api/ml/retrain/${encodeURIComponent(runId)}`),
+
+  getMLModelVersions: () =>
+    request<{ count: number; versions: any[] }>("/api/ml/versions"),
+
+  approveMLModelVersion: (versionId: string) =>
+    request<any>(`/api/ml/models/${encodeURIComponent(versionId)}/approve`, {
+      method: "POST",
+    }),
+
+  rollbackMLModelVersion: (versionId: string) =>
+    request<any>(`/api/ml/models/${encodeURIComponent(versionId)}/rollback`, {
+      method: "POST",
+    }),
+
+  // Daily Continuous Learning Pipeline & Knowledge Loop APIs
+  getPipelineStatus: () => request<any>("/api/pipeline/status"),
+
+  getPipelineHistory: (limit = 25) =>
+    request<{ count: number; runs: any[] }>(`/api/pipeline/history?limit=${limit}`),
+
+  runDailyPipeline: (payload?: { trigger_mode?: string; auto_activate_if_eligible?: boolean }) =>
+    request<any>("/api/pipeline/run", {
+      method: "POST",
+      body: JSON.stringify(payload || { trigger_mode: "manual" }),
+    }),
+
+  submitCopilotFeedback: (payload: {
+    interaction_id: string;
+    feedback_status: "useful" | "not_useful" | "verified_insight";
+    feedback_note?: string;
+  }) =>
+    request<any>("/api/copilot/feedback", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getCopilotInsights: (limit = 50) =>
+    request<{ count: number; insights: any[] }>(`/api/copilot/insights?limit=${limit}`),
+
+  getExperimentCharacterization: (experimentId: string) =>
+    request<{ experiment_id: string; count: number; artifacts: any[] }>(
+      `/api/experiments/${encodeURIComponent(experimentId)}/characterization`
+    ),
+
+  verifyExperimentCharacterization: (
+    artifactId: string,
+    payload: { validation_status: "verified" | "rejected" | "unverified"; notes?: string }
+  ) =>
+    request<any>(`/api/experiments/characterization/${encodeURIComponent(artifactId)}/verify`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 };

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
-import { api, type ExperimentRecord, type Dopant, type SharedCandidateComposition } from "../api";
+import { api, downloadAuthenticatedFile, type ExperimentRecord, type Dopant, type SharedCandidateComposition } from "../api";
+import { AuthenticatedImage } from "./AuthenticatedImage";
 import type { AuthUser } from "./AuthView";
 
 const ALLOWED_DOPANTS = [
@@ -47,13 +48,17 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
   const [dbInfo, setDbInfo] = useState<any>(null);
   const [saveSuccessBanner, setSaveSuccessBanner] = useState<{
     experimentId: string;
+    experimentName?: string;
     sampleId: string;
     message: string;
+    warnings?: string[];
     timestamp: string;
   } | null>(null);
 
-  // New experiment form state
+  // New / Edit experiment form state
   const [showForm, setShowForm] = useState<boolean>(false);
+  const [editingExperimentId, setEditingExperimentId] = useState<string | null>(null);
+  const [experimentName, setExperimentName] = useState<string>("");
   const [sampleId, setSampleId] = useState<string>("HE-LMFP-EXP-01");
   const [operator, setOperator] = useState<string>("Lab Researcher");
   const [batchId, setBatchId] = useState<string>("B-2026-01");
@@ -75,16 +80,57 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
   const [impurityPhases, setImpurityPhases] = useState<string>("None detected (pure olivine)");
   const [observations, setObservations] = useState<string>("Uniform black powder, high tap density");
 
+  // Detailed optional synthesis / characterization / multi-rate electrochemical fields
+  const [showDetailedFields, setShowDetailedFields] = useState<boolean>(false);
+  const [metalPrecursors, setMetalPrecursors] = useState<string>("");
+  const [precursorMassG, setPrecursorMassG] = useState<string>("");
+  const [precipitatingAgent, setPrecipitatingAgent] = useState<string>("");
+  const [reactionPh, setReactionPh] = useState<string>("");
+  const [reactionTempC, setReactionTempC] = useState<string>("");
+  const [reactionTimeH, setReactionTimeH] = useState<string>("");
+  const [calcAtmosphere, setCalcAtmosphere] = useState<string>("");
+  const [yieldPct, setYieldPct] = useState<string>("");
+  const [xrdPhasePurityPct, setXrdPhasePurityPct] = useState<string>("");
+  const [semMorphology, setSemMorphology] = useState<string>("");
+  const [particleSizeNm, setParticleSizeNm] = useState<string>("");
+  const [betSurfaceArea, setBetSurfaceArea] = useState<string>("");
+  const [conductivityScm, setConductivityScm] = useState<string>("");
+  const [tapDensityGcm3, setTapDensityGcm3] = useState<string>("");
+  const [charNotes, setCharNotes] = useState<string>("");
+  const [cap002c, setCap002c] = useState<string>("");
+  const [cap005c, setCap005c] = useState<string>("");
+  const [cap1c, setCap1c] = useState<string>("");
+  const [cap2c, setCap2c] = useState<string>("");
+  const [cap4c, setCap4c] = useState<string>("");
+  const [cap5c, setCap5c] = useState<string>("");
+  const [verifiedForMl, setVerifiedForMl] = useState<boolean>(false);
+  const [voltageMin, setVoltageMin] = useState<string>("");
+  const [voltageMax, setVoltageMax] = useState<string>("");
+  const [icePct, setIcePct] = useState<string>("");
+  const [retention55c, setRetention55c] = useState<string>("");
+  const [retentionMinus20c, setRetentionMinus20c] = useState<string>("");
+  const [elecNotes, setElecNotes] = useState<string>("");
+
+  // Staged attachments during Create / Edit Save Experiment
+  const [stagedImages, setStagedImages] = useState<Array<{ file: File; imageType: string; notes: string }>>([]);
+  const [stagedImageType, setStagedImageType] = useState<string>("SEM Micrograph");
+  const [stagedImageNotes, setStagedImageNotes] = useState<string>("");
+  const [stagedFiles, setStagedFiles] = useState<Array<{ file: File; fileCategory: string; notes: string }>>([]);
+  const [stagedFileCategory, setStagedFileCategory] = useState<string>("XRD Data / Report");
+  const [stagedFileNotes, setStagedFileNotes] = useState<string>("");
+
   // Comparison matrix state
   const [selectedExp, setSelectedExp] = useState<ExperimentRecord | null>(null);
   const [comparisonData, setComparisonData] = useState<any>(null);
   const [loadingComp, setLoadingComp] = useState<boolean>(false);
 
-  // Characterization Images State
+  // Characterization Images & Files Post-Save Modal State
   const [enlargedImage, setEnlargedImage] = useState<string | null>(null);
   const [showAttachModal, setShowAttachModal] = useState<boolean>(false);
+  const [attachMode, setAttachMode] = useState<"image" | "file">("image");
   const [attachFile, setAttachFile] = useState<File | null>(null);
   const [attachType, setAttachType] = useState<string>("SEM Micrograph");
+  const [attachFileCategory, setAttachFileCategory] = useState<string>("XRD Data / Report");
   const [attachNotes, setAttachNotes] = useState<string>("");
   const [uploadingImage, setUploadingImage] = useState<boolean>(false);
 
@@ -110,13 +156,18 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
     }
   }, [initialCandidate]);
 
-  const fetchExperiments = () => {
+  const fetchExperiments = (selectExperimentId?: string) => {
     setLoading(true);
     api
       .getExperiments()
       .then((data) => {
         setExperiments(data);
-        if (data.length > 0 && !selectedExp) {
+        if (selectExperimentId) {
+          const found = data.find((x) => x.experiment_id === selectExperimentId);
+          if (found) {
+            handleSelectExperiment(found);
+          }
+        } else if (data.length > 0 && !selectedExp) {
           handleSelectExperiment(data[0]);
         }
         setLoading(false);
@@ -125,6 +176,126 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
         setError(err.message || "Failed to load experiments");
         setLoading(false);
       });
+  };
+
+  const resetFormToDefaults = () => {
+    setEditingExperimentId(null);
+    setExperimentName("");
+    setSampleId("HE-LMFP-EXP-01");
+    setOperator("Lab Researcher");
+    setBatchId("B-2026-01");
+    setSynthesisRoute("sol-gel");
+    setCalcTemp(650);
+    setCalcDuration(6.0);
+    setMnFrac(0.70);
+    setFeFrac(0.30);
+    setDopants([]);
+    setCarbonWt(2.0);
+    setIsPlannedOnly(false);
+    setDischargeCap(152.4);
+    setRetentionPct(93.8);
+    setCycleCount(100);
+    setImpurityPhases("None detected (pure olivine)");
+    setObservations("");
+    setShowDetailedFields(false);
+    setMetalPrecursors("");
+    setPrecursorMassG("");
+    setPrecipitatingAgent("");
+    setReactionPh("");
+    setReactionTempC("");
+    setReactionTimeH("");
+    setCalcAtmosphere("");
+    setYieldPct("");
+    setXrdPhasePurityPct("");
+    setSemMorphology("");
+    setParticleSizeNm("");
+    setBetSurfaceArea("");
+    setConductivityScm("");
+    setTapDensityGcm3("");
+    setCharNotes("");
+    setCap002c("");
+    setCap005c("");
+    setCap1c("");
+    setCap2c("");
+    setCap4c("");
+    setCap5c("");
+    setVerifiedForMl(false);
+    setVoltageMin("");
+    setVoltageMax("");
+    setIcePct("");
+    setRetention55c("");
+    setRetentionMinus20c("");
+    setElecNotes("");
+    setStagedImages([]);
+    setStagedFiles([]);
+    setFormError(null);
+  };
+
+  const openEditExperimentForm = (exp: ExperimentRecord, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setFormError(null);
+    setEditingExperimentId(exp.experiment_id);
+    setExperimentName(exp.experiment_name || "");
+    setSampleId(exp.sample_id || "");
+    setOperator(exp.operator || "Lab Researcher");
+    setBatchId(exp.batch_id || "");
+    setSynthesisRoute(exp.synthesis_route || "sol-gel");
+    setCalcTemp(exp.synthesis_data?.calcination_temp_c ?? 650);
+    setCalcDuration(exp.synthesis_data?.calcination_duration_h ?? 6.0);
+    setMnFrac(exp.mn_frac ?? 0.70);
+    setFeFrac(exp.fe_frac ?? 0.30);
+    setDopants(Array.isArray(exp.dopants) ? exp.dopants : []);
+    setCarbonWt(exp.carbon_wt_pct ?? 2.0);
+
+    const isPlanned = exp.status === "SYNTHESIS_PLANNED";
+    setIsPlannedOnly(isPlanned);
+
+    const elec = exp.electrochemical_data;
+    const cap01Val = elec?.cap_0_1c ?? elec?.initial_discharge_cap;
+    setDischargeCap(cap01Val ?? 152.4);
+    setRetentionPct((elec?.capacity_retention_pct ?? elec?.retention_25c_pct) ?? 93.8);
+    setCycleCount(elec?.cycle_life_cycles ?? 100);
+
+    setImpurityPhases(exp.characterization_data?.impurity_phases || "");
+    setObservations(exp.notes || exp.synthesis_data?.observations || "");
+
+    const syn = exp.synthesis_data;
+    setMetalPrecursors(syn?.metal_precursors || "");
+    setPrecursorMassG(syn?.precursor_mass_g != null ? String(syn.precursor_mass_g) : "");
+    setPrecipitatingAgent(syn?.precipitating_agent || "");
+    setReactionPh(syn?.reaction_ph != null ? String(syn.reaction_ph) : "");
+    setReactionTempC(syn?.reaction_temp_c != null ? String(syn.reaction_temp_c) : "");
+    setReactionTimeH(syn?.reaction_time_h != null ? String(syn.reaction_time_h) : "");
+    setCalcAtmosphere(syn?.calcination_atmosphere || "");
+    setYieldPct(syn?.yield_pct != null ? String(syn.yield_pct) : "");
+
+    const ch = exp.characterization_data;
+    setXrdPhasePurityPct(ch?.xrd_phase_purity_pct != null ? String(ch.xrd_phase_purity_pct) : "");
+    setSemMorphology(ch?.sem_morphology || "");
+    setParticleSizeNm(ch?.particle_size_nm != null ? String(ch.particle_size_nm) : "");
+    setBetSurfaceArea(ch?.bet_surface_area_m2g != null ? String(ch.bet_surface_area_m2g) : "");
+    setConductivityScm(ch?.electrical_conductivity_scm != null ? String(ch.electrical_conductivity_scm) : "");
+    setTapDensityGcm3(ch?.tap_density_gcm3 != null ? String(ch.tap_density_gcm3) : "");
+    setCharNotes(ch?.notes || "");
+
+    setCap002c(elec?.cap_0_02c != null ? String(elec.cap_0_02c) : "");
+    setCap005c(elec?.cap_0_05c != null ? String(elec.cap_0_05c) : "");
+    setCap1c(elec?.cap_1c != null ? String(elec.cap_1c) : "");
+    setCap2c(elec?.cap_2c != null ? String(elec.cap_2c) : "");
+    setCap4c(elec?.cap_4c != null ? String(elec.cap_4c) : "");
+    setCap5c(elec?.cap_5c != null ? String(elec.cap_5c) : "");
+    setVerifiedForMl(Boolean(exp.verified_for_ml));
+    setVoltageMin(elec?.voltage_min != null ? String(elec.voltage_min) : "");
+    setVoltageMax(elec?.voltage_max != null ? String(elec.voltage_max) : "");
+    setIcePct(elec?.initial_coulombic_efficiency != null ? String(elec.initial_coulombic_efficiency) : "");
+    setRetention55c(elec?.retention_55c_pct != null ? String(elec.retention_55c_pct) : "");
+    setRetentionMinus20c(elec?.retention_minus20c_pct != null ? String(elec.retention_minus20c_pct) : "");
+    setElecNotes(elec?.notes || "");
+
+    setStagedImages([]);
+    setStagedFiles([]);
+    setShowDetailedFields(true);
+    setShowForm(true);
   };
 
   const fetchDbInfo = () => {
@@ -191,23 +362,51 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
     if (!selectedExp || !attachFile) return;
     setUploadingImage(true);
     try {
-      const res = await api.uploadExperimentImage(
-        attachFile,
-        selectedExp.experiment_id,
-        attachType,
-        attachNotes
-      );
-      const updatedImages = [...(selectedExp.characterization_images || []), res.image_record];
-      const updatedExp = { ...selectedExp, characterization_images: updatedImages };
-      setSelectedExp(updatedExp);
-      setExperiments(experiments.map((x) => (x.experiment_id === selectedExp.experiment_id ? updatedExp : x)));
+      if (attachMode === "image") {
+        const res = await api.uploadExperimentImage(
+          attachFile,
+          selectedExp.experiment_id,
+          attachType,
+          attachNotes
+        );
+        const updatedImages = [...(selectedExp.characterization_images || []), res.image_record];
+        const updatedExp = { ...selectedExp, characterization_images: updatedImages };
+        setSelectedExp(updatedExp);
+        setExperiments(experiments.map((x) => (x.experiment_id === selectedExp.experiment_id ? updatedExp : x)));
+      } else {
+        const res = await api.uploadExperimentFile(
+          attachFile,
+          selectedExp.experiment_id,
+          attachFileCategory,
+          attachNotes
+        );
+        const updatedFiles = [...(selectedExp.characterization_files || []), res.file_record];
+        const updatedExp = { ...selectedExp, characterization_files: updatedFiles };
+        setSelectedExp(updatedExp);
+        setExperiments(experiments.map((x) => (x.experiment_id === selectedExp.experiment_id ? updatedExp : x)));
+      }
       setShowAttachModal(false);
       setAttachFile(null);
       setAttachNotes("");
     } catch (err: any) {
-      alert(`Failed to attach image: ${err.message}`);
+      alert(`Failed to attach ${attachMode}: ${err.message}`);
     } finally {
       setUploadingImage(false);
+    }
+  };
+
+  const handleDeleteExpFile = async (fileUrl: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!selectedExp) return;
+    if (!window.confirm("Remove this characterization file from the experiment record?")) return;
+    try {
+      await api.deleteExperimentFile(selectedExp.experiment_id, fileUrl);
+      const updatedFiles = (selectedExp.characterization_files || []).filter((x) => x.url !== fileUrl);
+      const updatedExp = { ...selectedExp, characterization_files: updatedFiles };
+      setSelectedExp(updatedExp);
+      setExperiments(experiments.map((x) => (x.experiment_id === selectedExp.experiment_id ? updatedExp : x)));
+    } catch (err: any) {
+      alert(`Failed to delete file: ${err.message}`);
     }
   };
 
@@ -249,6 +448,13 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
     );
   };
 
+  const optNum = (raw: string): number | undefined => {
+    const t = raw.trim();
+    if (!t) return undefined;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : undefined;
+  };
+
   const handleCreateExperiment = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -275,6 +481,8 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
     setSaving(true);
     try {
       const payload: any = {
+        ...(editingExperimentId ? { experiment_id: editingExperimentId } : {}),
+        experiment_name: experimentName.trim(),
         sample_id: sampleId.trim(),
         operator: operator.trim(),
         batch_id: batchId.trim(),
@@ -287,40 +495,104 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
           oxidation_state: d.oxidation_state,
         })),
         carbon_wt_pct: carbonWt,
+        notes: observations,
         status: isPlannedOnly ? "SYNTHESIS_PLANNED" : "ELECTROCHEMICAL_TESTED",
         synthesis_data: {
+          metal_precursors: metalPrecursors.trim() || undefined,
+          precursor_mass_g: optNum(precursorMassG),
+          precipitating_agent: precipitatingAgent.trim() || undefined,
+          reaction_ph: optNum(reactionPh),
+          reaction_temp_c: optNum(reactionTempC),
+          reaction_time_h: optNum(reactionTimeH),
           calcination_temp_c: calcTemp,
           calcination_duration_h: calcDuration,
+          calcination_atmosphere: calcAtmosphere.trim() || undefined,
+          yield_pct: optNum(yieldPct),
           observations: observations,
         },
         characterization_data: {
+          xrd_phase_purity_pct: optNum(xrdPhasePurityPct),
           impurity_phases: impurityPhases || "None detected (pure olivine)",
+          sem_morphology: semMorphology.trim() || undefined,
+          particle_size_nm: optNum(particleSizeNm),
+          bet_surface_area_m2g: optNum(betSurfaceArea),
+          electrical_conductivity_scm: optNum(conductivityScm),
+          tap_density_gcm3: optNum(tapDensityGcm3),
+          notes: charNotes.trim() || undefined,
         },
       };
 
       if (!isPlannedOnly) {
         payload.electrochemical_data = {
+          cap_0_02c: optNum(cap002c),
+          cap_0_05c: optNum(cap005c),
+          cap_0_1c: Number(dischargeCap),
           initial_discharge_cap: Number(dischargeCap),
+          cap_1c: optNum(cap1c),
+          cap_2c: optNum(cap2c),
+          cap_4c: optNum(cap4c),
+          cap_5c: optNum(cap5c),
+          voltage_min: optNum(voltageMin),
+          voltage_max: optNum(voltageMax),
+          initial_coulombic_efficiency: optNum(icePct),
           capacity_retention_pct: Number(retentionPct),
+          retention_25c_pct: Number(retentionPct),
+          retention_55c_pct: optNum(retention55c),
+          retention_minus20c_pct: optNum(retentionMinus20c),
           cycle_life_cycles: Number(cycleCount),
+          notes: elecNotes.trim() || undefined,
         };
+        payload.measured_cap_0_05c = optNum(cap005c);
         payload.measured_cap_0_1c = Number(dischargeCap);
+        payload.measured_cap_1c = optNum(cap1c);
+        payload.measured_cap_5c = optNum(cap5c);
+        payload.measured_ice = optNum(icePct);
         payload.measured_retention = Number(retentionPct);
         payload.measured_cycles = Number(cycleCount);
+        payload.verified_for_ml = verifiedForMl;
       } else {
         payload.electrochemical_data = null;
+        payload.verified_for_ml = false;
       }
 
       const res = await api.createExperiment(payload);
+      const attachmentErrors: string[] = [];
+
+      for (const item of stagedImages) {
+        try {
+          await api.uploadExperimentImage(item.file, res.experiment_id, item.imageType, item.notes);
+        } catch (imgErr: any) {
+          attachmentErrors.push(`${item.file.name}: ${imgErr.message}`);
+        }
+      }
+
+      for (const item of stagedFiles) {
+        try {
+          await api.uploadExperimentFile(item.file, res.experiment_id, item.fileCategory, item.notes);
+        } catch (fileErr: any) {
+          attachmentErrors.push(`${item.file.name}: ${fileErr.message}`);
+        }
+      }
+
+      const allWarnings = [...(res.validation_warnings || [])];
+      if (attachmentErrors.length > 0) {
+        allWarnings.push(`Some attachments failed to upload: ${attachmentErrors.join("; ")}`);
+      }
+
       setSaveSuccessBanner({
         experimentId: res.experiment_id,
+        experimentName: res.experiment_name || experimentName.trim(),
         sampleId: payload.sample_id,
-        message: res.message || "Experiment successfully saved to SQLite database.",
+        message: res.message || "Experiment successfully saved to database.",
+        warnings: allWarnings,
         timestamp: new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: true }),
       });
       setShowForm(false);
+      setEditingExperimentId(null);
+      setStagedImages([]);
+      setStagedFiles([]);
       if (onClearCandidate) onClearCandidate();
-      fetchExperiments();
+      fetchExperiments(res.experiment_id);
       fetchDbInfo();
     } catch (err: any) {
       setFormError(err.message || "Failed to save experiment to database.");
@@ -344,7 +616,18 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
               ⌁ Back to Simulation
             </button>
           )}
-          <button className="btn-primary" onClick={() => setShowForm(!showForm)}>
+          <button
+            className="btn-primary"
+            onClick={() => {
+              if (showForm) {
+                setShowForm(false);
+                setEditingExperimentId(null);
+              } else {
+                resetFormToDefaults();
+                setShowForm(true);
+              }
+            }}
+          >
             {showForm ? "✕ Cancel" : "+ Log New Experiment"}
           </button>
         </div>
@@ -383,9 +666,11 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <strong style={{ fontSize: "13.5px", color: "var(--text-main)" }}>
-                Database Storage: SQLite File Database
+                Database Storage: {dbInfo?.actual_engine || dbInfo?.engine || "SQLite File Database"}
               </strong>
-              <span className="badge badge-success">ACTIVE & PERSISTENT</span>
+              <span className={`badge ${dbInfo?.cloud_connected ? "badge-blue" : "badge-success"}`}>
+                {dbInfo?.cloud_connected ? "CLOUD POSTGRES" : "ACTIVE & PERSISTENT"}
+              </span>
             </div>
             <div
               style={{
@@ -395,8 +680,17 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
                 fontFamily: "JetBrains Mono, monospace",
               }}
             >
-              File: <strong style={{ color: "var(--text-main)" }}>{dbInfo?.db_path || "data/lab_experiments.db"}</strong> · Table:{" "}
-              <strong style={{ color: "var(--text-main)" }}>{dbInfo?.table_name || "lab_experiments"}</strong>
+              {dbInfo?.cloud_connected ? (
+                <>
+                  Connection: <strong style={{ color: "var(--text-main)" }}>PostgreSQL / Supabase</strong> · Table:{" "}
+                  <strong style={{ color: "var(--text-main)" }}>{dbInfo?.table_name || "lab_experiments"}</strong>
+                </>
+              ) : (
+                <>
+                  File: <strong style={{ color: "var(--text-main)" }}>{dbInfo?.db_path || "data/lab_experiments.db"}</strong> · Table:{" "}
+                  <strong style={{ color: "var(--text-main)" }}>{dbInfo?.table_name || "lab_experiments"}</strong>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -414,7 +708,7 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
               fetchExperiments();
               fetchDbInfo();
             }}
-            title="Refresh experiments from data/lab_experiments.db"
+            title="Refresh experiments from active database"
           >
             ↻ Refresh DB
           </button>
@@ -443,10 +737,18 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
                 Experiment Successfully Saved to Database!
               </strong>
               <div style={{ fontSize: "12.5px", color: "#047857", marginTop: "2px" }}>
-                Assigned ID: <code style={{ fontWeight: 700 }}>{saveSuccessBanner.experimentId}</code> · Sample:{" "}
-                <code style={{ fontWeight: 700 }}>{saveSuccessBanner.sampleId}</code> · Saved to{" "}
-                <strong>data/lab_experiments.db</strong> at {saveSuccessBanner.timestamp}
+                Assigned ID: <code style={{ fontWeight: 700 }}>{saveSuccessBanner.experimentId}</code>
+                {saveSuccessBanner.experimentName ? (
+                  <> · Name: <strong>{saveSuccessBanner.experimentName}</strong></>
+                ) : null}{" "}
+                · Sample: <code style={{ fontWeight: 700 }}>{saveSuccessBanner.sampleId}</code> · Saved to{" "}
+                <strong>{dbInfo?.actual_engine || dbInfo?.engine || "data/lab_experiments.db"}</strong> at {saveSuccessBanner.timestamp}
               </div>
+              {saveSuccessBanner.warnings && saveSuccessBanner.warnings.length > 0 && (
+                <div style={{ fontSize: "12px", color: "#92400e", marginTop: "6px" }}>
+                  ⚠ Validation notices: {saveSuccessBanner.warnings.join(" | ")}
+                </div>
+              )}
             </div>
           </div>
           <button
@@ -498,21 +800,39 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
         </div>
       )}
 
-      {/* New Experiment Form */}
+      {/* New / Edit Experiment Form */}
       {showForm && (
         <div className="card" style={{ marginBottom: 20 }}>
           <div className="card-header">
             <div>
-              <h3>Log Laboratory Synthesis & Electrochemical Test</h3>
-              <p className="card-subtitle">Record physical synthesis parameters and measured battery performance</p>
+              <h3>
+                {editingExperimentId
+                  ? `Edit Laboratory Experiment (${editingExperimentId})`
+                  : "Log Laboratory Synthesis & Electrochemical Test"}
+              </h3>
+              <p className="card-subtitle">
+                Record experiment identity, synthesis conditions, characterization, observations, and attachments
+              </p>
             </div>
-            <span className="badge badge-purple">Lab Record Ingestion</span>
+            <span className="badge badge-purple">
+              {editingExperimentId ? "Update Record" : "Lab Record Ingestion"}
+            </span>
           </div>
 
           <form onSubmit={handleCreateExperiment}>
             <div className="form-grid">
               <div className="form-group">
-                <label>Sample ID</label>
+                <label>Experiment Name</label>
+                <input
+                  type="text"
+                  value={experimentName}
+                  onChange={(e) => setExperimentName(e.target.value)}
+                  placeholder="e.g. Sol-Gel Mg/Ti High-Rate Trial #1"
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Sample ID *</label>
                 <input
                   type="text"
                   required
@@ -750,13 +1070,271 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
               </div>
 
               <div className="form-group span-3">
-                <label>Synthesis Observations</label>
-                <input
-                  type="text"
+                <label>Experimental Observations &amp; Notes</label>
+                <textarea
+                  rows={3}
                   value={observations}
                   onChange={(e) => setObservations(e.target.value)}
-                  placeholder="Physical morphology, tap density, color"
+                  placeholder="Record synthesis behavior, color/powder appearance, morphology observations, electrode slurry prep notes, or cell testing remarks..."
                 />
+              </div>
+
+              {/* Collapsible Detailed Synthesis, Characterization & Multi-Rate Parameters */}
+              <div className="form-group span-3" style={{ border: "1px solid var(--border)", borderRadius: "8px", padding: "12px 14px", background: "var(--bg-subtle)" }}>
+                <div
+                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}
+                  onClick={() => setShowDetailedFields(!showDetailedFields)}
+                >
+                  <strong style={{ fontSize: "13px", color: "var(--text-main)" }}>
+                    {showDetailedFields ? "▼" : "▶"} Detailed Synthesis, Characterization &amp; Multi-Rate Electrochemical Fields (Optional)
+                  </strong>
+                  <span className="badge badge-neutral" style={{ fontSize: "11px" }}>
+                    {showDetailedFields ? "Hide Details" : "Expand"}
+                  </span>
+                </div>
+
+                {showDetailedFields && (
+                  <div className="form-grid" style={{ marginTop: "14px" }}>
+                    <div className="form-group">
+                      <label>Metal Precursors</label>
+                      <input type="text" value={metalPrecursors} onChange={(e) => setMetalPrecursors(e.target.value)} placeholder="e.g. MnCO3, FeC2O4·2H2O, Li2CO3" />
+                    </div>
+                    <div className="form-group">
+                      <label>Precursor Mass (g)</label>
+                      <input type="number" step="0.01" value={precursorMassG} onChange={(e) => setPrecursorMassG(e.target.value)} placeholder="e.g. 25.0" />
+                    </div>
+                    <div className="form-group">
+                      <label>Precipitating / Complexing Agent</label>
+                      <input type="text" value={precipitatingAgent} onChange={(e) => setPrecipitatingAgent(e.target.value)} placeholder="e.g. Citric acid / NH4OH" />
+                    </div>
+                    <div className="form-group">
+                      <label>Reaction pH (0–14)</label>
+                      <input type="number" step="0.1" min="0" max="14" value={reactionPh} onChange={(e) => setReactionPh(e.target.value)} placeholder="e.g. 7.5" />
+                    </div>
+                    <div className="form-group">
+                      <label>Reaction Temp (°C)</label>
+                      <input type="number" step="1" value={reactionTempC} onChange={(e) => setReactionTempC(e.target.value)} placeholder="e.g. 60" />
+                    </div>
+                    <div className="form-group">
+                      <label>Reaction Time (h)</label>
+                      <input type="number" step="0.5" value={reactionTimeH} onChange={(e) => setReactionTimeH(e.target.value)} placeholder="e.g. 12" />
+                    </div>
+                    <div className="form-group">
+                      <label>Calcination Atmosphere</label>
+                      <input type="text" value={calcAtmosphere} onChange={(e) => setCalcAtmosphere(e.target.value)} placeholder="e.g. Ar / 5% H2" />
+                    </div>
+                    <div className="form-group">
+                      <label>Synthesis Yield (%)</label>
+                      <input type="number" step="0.1" min="0" max="100" value={yieldPct} onChange={(e) => setYieldPct(e.target.value)} placeholder="e.g. 92.5" />
+                    </div>
+                    <div className="form-group">
+                      <label>XRD Phase Purity (%)</label>
+                      <input type="number" step="0.1" min="0" max="100" value={xrdPhasePurityPct} onChange={(e) => setXrdPhasePurityPct(e.target.value)} placeholder="e.g. 99.1" />
+                    </div>
+                    <div className="form-group">
+                      <label>SEM Morphology</label>
+                      <input type="text" value={semMorphology} onChange={(e) => setSemMorphology(e.target.value)} placeholder="e.g. Uniform nano-platelets" />
+                    </div>
+                    <div className="form-group">
+                      <label>Primary Particle Size (nm)</label>
+                      <input type="number" step="1" min="0" value={particleSizeNm} onChange={(e) => setParticleSizeNm(e.target.value)} placeholder="e.g. 120" />
+                    </div>
+                    <div className="form-group">
+                      <label>BET Surface Area (m²/g)</label>
+                      <input type="number" step="0.1" min="0" value={betSurfaceArea} onChange={(e) => setBetSurfaceArea(e.target.value)} placeholder="e.g. 21.4" />
+                    </div>
+                    <div className="form-group">
+                      <label>Electrical Conductivity (S/cm)</label>
+                      <input type="number" step="any" min="0" value={conductivityScm} onChange={(e) => setConductivityScm(e.target.value)} placeholder="e.g. 1.2e-3" />
+                    </div>
+                    <div className="form-group">
+                      <label>Tap Density (g/cm³)</label>
+                      <input type="number" step="0.01" min="0" value={tapDensityGcm3} onChange={(e) => setTapDensityGcm3(e.target.value)} placeholder="e.g. 1.15" />
+                    </div>
+                    <div className="form-group">
+                      <label>Characterization Notes</label>
+                      <input type="text" value={charNotes} onChange={(e) => setCharNotes(e.target.value)} placeholder="XRD / BET / SEM instrument notes" />
+                    </div>
+
+                    {!isPlannedOnly && (
+                      <>
+                        <div className="form-group">
+                          <label>0.02C Capacity (mAh/g)</label>
+                          <input type="number" step="0.1" value={cap002c} onChange={(e) => setCap002c(e.target.value)} placeholder="e.g. 158.0" />
+                        </div>
+                        <div className="form-group">
+                          <label>0.05C Capacity (mAh/g)</label>
+                          <input type="number" step="0.1" value={cap005c} onChange={(e) => setCap005c(e.target.value)} placeholder="e.g. 156.0" />
+                        </div>
+                        <div className="form-group">
+                          <label>1C Capacity (mAh/g)</label>
+                          <input type="number" step="0.1" value={cap1c} onChange={(e) => setCap1c(e.target.value)} placeholder="e.g. 136.5" />
+                        </div>
+                        <div className="form-group">
+                          <label>2C Capacity (mAh/g)</label>
+                          <input type="number" step="0.1" value={cap2c} onChange={(e) => setCap2c(e.target.value)} placeholder="e.g. 122.0" />
+                        </div>
+                        <div className="form-group">
+                          <label>4C Capacity (mAh/g)</label>
+                          <input type="number" step="0.1" value={cap4c} onChange={(e) => setCap4c(e.target.value)} placeholder="e.g. 105.0" />
+                        </div>
+                        <div className="form-group">
+                          <label>5C Capacity (mAh/g)</label>
+                          <input type="number" step="0.1" value={cap5c} onChange={(e) => setCap5c(e.target.value)} placeholder="True 5C measured capacity" />
+                        </div>
+                        <div className="form-group">
+                          <label>Voltage Min (V)</label>
+                          <input type="number" step="0.1" value={voltageMin} onChange={(e) => setVoltageMin(e.target.value)} placeholder="e.g. 2.5" />
+                        </div>
+                        <div className="form-group">
+                          <label>Voltage Max (V)</label>
+                          <input type="number" step="0.1" value={voltageMax} onChange={(e) => setVoltageMax(e.target.value)} placeholder="e.g. 4.3" />
+                        </div>
+                        <div className="form-group">
+                          <label>Initial Coulombic Eff. (%)</label>
+                          <input type="number" step="0.1" min="0" max="100" value={icePct} onChange={(e) => setIcePct(e.target.value)} placeholder="e.g. 91.5" />
+                        </div>
+                        <div className="form-group">
+                          <label>55°C Retention (%)</label>
+                          <input type="number" step="0.1" min="0" max="100" value={retention55c} onChange={(e) => setRetention55c(e.target.value)} placeholder="e.g. 88.0" />
+                        </div>
+                        <div className="form-group">
+                          <label>-20°C Retention (%)</label>
+                          <input type="number" step="0.1" min="0" max="100" value={retentionMinus20c} onChange={(e) => setRetentionMinus20c(e.target.value)} placeholder="e.g. 72.0" />
+                        </div>
+                        <div className="form-group span-3">
+                          <label>Electrochemical Testing Notes</label>
+                          <input type="text" value={elecNotes} onChange={(e) => setElecNotes(e.target.value)} placeholder="Electrolyte, active mass loading mg/cm², separator notes" />
+                        </div>
+                        <div className="form-group span-3" style={{ paddingTop: "4px" }}>
+                          <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer", fontSize: "12.5px" }}>
+                            <input
+                              type="checkbox"
+                              checked={verifiedForMl}
+                              onChange={(e) => setVerifiedForMl(e.target.checked)}
+                            />
+                            <span>
+                              <strong>Verify Measured Outcome &amp; Enroll in Continuous ML Training Pool</strong> (Researcher/Admin only — never checked for planned or simulated entries)
+                            </span>
+                          </label>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Direct SEM/TEM Image & Characterization File Staging inside Save Form */}
+              <div className="form-group span-3" style={{ border: "1px solid var(--border)", borderRadius: "8px", padding: "12px 14px" }}>
+                <strong style={{ fontSize: "13px", color: "var(--text-main)", display: "block", marginBottom: "8px" }}>
+                  Attach SEM / TEM Images &amp; Characterization Files (Uploaded on Save)
+                </strong>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "12px" }}>
+                  {/* SEM / TEM / XRD Image Staging */}
+                  <div style={{ background: "var(--bg-subtle)", padding: "10px 12px", borderRadius: "6px", border: "1px solid var(--border)" }}>
+                    <label style={{ fontSize: "12px", fontWeight: 600 }}>SEM / TEM / XRD Image (.png, .jpg, .webp, .tif)</label>
+                    <div style={{ display: "flex", gap: "6px", marginTop: "6px", marginBottom: "6px" }}>
+                      <select value={stagedImageType} onChange={(e) => setStagedImageType(e.target.value)} style={{ flex: 1, fontSize: "12px", padding: "5px 8px" }}>
+                        <option value="SEM Micrograph">SEM Micrograph</option>
+                        <option value="TEM Analysis">TEM Analysis</option>
+                        <option value="XRD Pattern">XRD Pattern</option>
+                        <option value="Electrode Photo">Electrode Photo</option>
+                        <option value="EIS Nyquist Plot">EIS Nyquist Plot</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={stagedImageNotes}
+                        onChange={(e) => setStagedImageNotes(e.target.value)}
+                        placeholder="Mag / voltage note"
+                        style={{ flex: 1, fontSize: "12px", padding: "5px 8px" }}
+                      />
+                    </div>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".png,.jpg,.jpeg,.webp,.tiff,.tif"
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files || []);
+                        if (files.length > 0) {
+                          setStagedImages((prev) => [
+                            ...prev,
+                            ...files.map((file) => ({ file, imageType: stagedImageType, notes: stagedImageNotes })),
+                          ]);
+                          e.target.value = "";
+                        }
+                      }}
+                      style={{ fontSize: "12px", padding: "4px" }}
+                    />
+                    {stagedImages.length > 0 && (
+                      <div style={{ marginTop: "6px", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        {stagedImages.map((item, i) => (
+                          <span key={i} className="badge badge-purple" style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px" }}>
+                            📷 {item.file.name} ({item.imageType})
+                            <button
+                              type="button"
+                              onClick={() => setStagedImages(stagedImages.filter((_, idx) => idx !== i))}
+                              style={{ background: "none", border: "none", cursor: "pointer", color: "inherit", fontWeight: 700 }}
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Characterization Data File Staging */}
+                  <div style={{ background: "var(--bg-subtle)", padding: "10px 12px", borderRadius: "6px", border: "1px solid var(--border)" }}>
+                    <label style={{ fontSize: "12px", fontWeight: 600 }}>Characterization File (.pdf, .csv, .txt, .xlsx, .json, .xy)</label>
+                    <div style={{ display: "flex", gap: "6px", marginTop: "6px", marginBottom: "6px" }}>
+                      <select value={stagedFileCategory} onChange={(e) => setStagedFileCategory(e.target.value)} style={{ flex: 1, fontSize: "12px", padding: "5px 8px" }}>
+                        <option value="XRD Data / Report">XRD Data / Report</option>
+                        <option value="BET Isotherm Data">BET Isotherm Data</option>
+                        <option value="EIS / Cycling Log">EIS / Cycling Log</option>
+                        <option value="Lab Notebook PDF">Lab Notebook PDF</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={stagedFileNotes}
+                        onChange={(e) => setStagedFileNotes(e.target.value)}
+                        placeholder="File note"
+                        style={{ flex: 1, fontSize: "12px", padding: "5px 8px" }}
+                      />
+                    </div>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".pdf,.csv,.txt,.xlsx,.xls,.json,.xy,.dat,.png,.jpg,.jpeg"
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files || []);
+                        if (files.length > 0) {
+                          setStagedFiles((prev) => [
+                            ...prev,
+                            ...files.map((file) => ({ file, fileCategory: stagedFileCategory, notes: stagedFileNotes })),
+                          ]);
+                          e.target.value = "";
+                        }
+                      }}
+                      style={{ fontSize: "12px", padding: "4px" }}
+                    />
+                    {stagedFiles.length > 0 && (
+                      <div style={{ marginTop: "6px", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        {stagedFiles.map((item, i) => (
+                          <span key={i} className="badge badge-blue" style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px" }}>
+                            📄 {item.file.name} ({item.fileCategory})
+                            <button
+                              type="button"
+                              onClick={() => setStagedFiles(stagedFiles.filter((_, idx) => idx !== i))}
+                              style={{ background: "none", border: "none", cursor: "pointer", color: "inherit", fontWeight: 700 }}
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -778,11 +1356,23 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
             )}
 
             <div style={{ marginTop: 16, display: "flex", justifyContent: "flex-end", gap: 10 }}>
-              <button type="button" className="btn-secondary" onClick={() => setShowForm(false)} disabled={saving}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setShowForm(false);
+                  setEditingExperimentId(null);
+                }}
+                disabled={saving}
+              >
                 Cancel
               </button>
               <button type="submit" className="btn-primary" disabled={saving || !isM2Valid}>
-                {saving ? "Saving to Database..." : "Save Experiment"}
+                {saving
+                  ? "Saving to Database..."
+                  : editingExperimentId
+                  ? "Update Experiment"
+                  : "Save Experiment"}
               </button>
             </div>
           </form>
@@ -949,8 +1539,8 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
             <div className="experiment-list">
               {experiments.map((exp) => {
                 const isPlanned = exp.status === "SYNTHESIS_PLANNED";
-                const capVal = exp.electrochemical_data?.initial_discharge_cap;
-                const retVal = exp.electrochemical_data?.capacity_retention_pct;
+                const capVal = exp.electrochemical_data?.cap_0_1c ?? exp.electrochemical_data?.initial_discharge_cap;
+                const retVal = exp.electrochemical_data?.capacity_retention_pct ?? exp.electrochemical_data?.retention_25c_pct;
                 return (
                   <div
                     key={exp.experiment_id}
@@ -960,11 +1550,30 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
                     onClick={() => handleSelectExperiment(exp)}
                   >
                     <div className="exp-item-header">
-                      <strong>{exp.sample_id}</strong>
+                      <div>
+                        <strong>{exp.experiment_name ? `${exp.experiment_name} (${exp.sample_id})` : exp.sample_id}</strong>
+                      </div>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                         <span className={`badge ${isPlanned ? "badge-amber" : "badge-green"}`}>
                           {isPlanned ? "Planned (Unperformed)" : exp.status || "Completed"}
                         </span>
+                        <button
+                          type="button"
+                          onClick={(e) => openEditExperimentForm(exp, e)}
+                          title="Edit experiment"
+                          style={{
+                            background: "rgba(37, 99, 235, 0.08)",
+                            border: "1px solid rgba(37, 99, 235, 0.25)",
+                            color: "var(--primary)",
+                            cursor: "pointer",
+                            fontSize: "11px",
+                            padding: "2px 7px",
+                            borderRadius: "4px",
+                            fontWeight: 600,
+                          }}
+                        >
+                          ✎ Edit
+                        </button>
                         <button
                           type="button"
                           onClick={(e) => handleDeleteExperiment(exp.experiment_id, exp.sample_id, e)}
@@ -1029,11 +1638,75 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
           ) : comparisonData ? (
             <div className="comparison-content">
               {/* Formula & Sample info */}
-              <div className="comparison-hero">
-                <span className="metric-label">ACTIVE SAMPLE UNDER TEST</span>
-                <h4>{comparisonData.sample_id}</h4>
-                <code>{comparisonData.formula}</code>
+              <div className="comparison-hero" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" }}>
+                <div>
+                  <span className="metric-label">ACTIVE SAMPLE UNDER TEST</span>
+                  <h4>
+                    {selectedExp?.experiment_name
+                      ? `${selectedExp.experiment_name} — ${comparisonData.sample_id}`
+                      : comparisonData.sample_id}
+                  </h4>
+                  <code>{comparisonData.formula}</code>
+                </div>
+                {selectedExp && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openEditExperimentForm(selectedExp)}
+                    style={{ fontSize: "12px", borderRadius: "9999px" }}
+                  >
+                    ✎ Edit Experiment
+                  </button>
+                )}
               </div>
+
+              {/* Observations & Detailed Lab Parameters Summary */}
+              {selectedExp && (selectedExp.notes || selectedExp.synthesis_data?.observations || selectedExp.synthesis_data?.metal_precursors || selectedExp.characterization_data?.sem_morphology || selectedExp.characterization_data?.bet_surface_area_m2g != null) && (
+                <div style={{ marginTop: 14, padding: "12px 14px", borderRadius: "8px", background: "var(--bg-subtle)", border: "1px solid var(--border)", fontSize: "12.5px" }}>
+                  {(selectedExp.notes || selectedExp.synthesis_data?.observations) && (
+                    <div style={{ marginBottom: "8px" }}>
+                      <strong style={{ color: "var(--text-main)", display: "block", marginBottom: "2px" }}>
+                        Experimental Observations &amp; Notes:
+                      </strong>
+                      <div style={{ color: "var(--text-secondary)", whiteSpace: "pre-wrap" }}>
+                        {selectedExp.notes || selectedExp.synthesis_data?.observations}
+                      </div>
+                    </div>
+                  )}
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", color: "var(--text-muted)", fontSize: "11.5px" }}>
+                    {selectedExp.synthesis_data?.calcination_temp_c != null && (
+                      <span>Calcination: <strong>{selectedExp.synthesis_data.calcination_temp_c}°C / {selectedExp.synthesis_data.calcination_duration_h ?? "—"}h</strong></span>
+                    )}
+                    {selectedExp.synthesis_data?.metal_precursors && (
+                      <span>Precursors: <strong>{selectedExp.synthesis_data.metal_precursors}</strong></span>
+                    )}
+                    {selectedExp.synthesis_data?.reaction_ph != null && (
+                      <span>pH: <strong>{selectedExp.synthesis_data.reaction_ph}</strong></span>
+                    )}
+                    {selectedExp.characterization_data?.xrd_phase_purity_pct != null && (
+                      <span>XRD Purity: <strong>{selectedExp.characterization_data.xrd_phase_purity_pct}%</strong></span>
+                    )}
+                    {selectedExp.characterization_data?.sem_morphology && (
+                      <span>Morphology: <strong>{selectedExp.characterization_data.sem_morphology}</strong></span>
+                    )}
+                    {selectedExp.characterization_data?.particle_size_nm != null && (
+                      <span>Particle Size: <strong>{selectedExp.characterization_data.particle_size_nm} nm</strong></span>
+                    )}
+                    {selectedExp.characterization_data?.bet_surface_area_m2g != null && (
+                      <span>BET: <strong>{selectedExp.characterization_data.bet_surface_area_m2g} m²/g</strong></span>
+                    )}
+                    {selectedExp.electrochemical_data?.cap_1c != null && (
+                      <span>1C Cap: <strong>{selectedExp.electrochemical_data.cap_1c} mAh/g</strong></span>
+                    )}
+                    {selectedExp.electrochemical_data?.cap_5c != null && (
+                      <span>5C Cap: <strong>{selectedExp.electrochemical_data.cap_5c} mAh/g</strong></span>
+                    )}
+                    {selectedExp.electrochemical_data?.initial_coulombic_efficiency != null && (
+                      <span>ICE: <strong>{selectedExp.electrochemical_data.initial_coulombic_efficiency}%</strong></span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Comparison Grid */}
               <div className="matrix-grid">
@@ -1169,23 +1842,41 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
                 );
               })()}
 
-              {/* Characterization Gallery (XRD / SEM / TEM) */}
+              {/* Characterization Gallery (XRD / SEM / TEM) & Data Files */}
               <div style={{ marginTop: 24, paddingTop: 18, borderTop: "1px solid var(--border)" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, flexWrap: "wrap", gap: "8px" }}>
                   <div>
-                    <span className="metric-label">CHARACTERIZATION MICROGRAPHS &amp; XRD</span>
+                    <span className="metric-label">CHARACTERIZATION MICROGRAPHS &amp; FILES</span>
                     <h4 style={{ margin: "2px 0 0", fontSize: "15px", color: "var(--text-main)" }}>
-                      Physical Evidence &amp; Characterization ({selectedExp?.characterization_images?.length || 0})
+                      Physical Evidence ({selectedExp?.characterization_images?.length || 0} images · {selectedExp?.characterization_files?.length || 0} files)
                     </h4>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setShowAttachModal(true)}
-                    style={{ fontSize: "12.5px", borderRadius: "9999px" }}
-                  >
-                    + Attach Micrograph / XRD
-                  </button>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setAttachMode("image");
+                        setAttachFile(null);
+                        setShowAttachModal(true);
+                      }}
+                      style={{ fontSize: "12.5px", borderRadius: "9999px" }}
+                    >
+                      + Attach Micrograph / XRD
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setAttachMode("file");
+                        setAttachFile(null);
+                        setShowAttachModal(true);
+                      }}
+                      style={{ fontSize: "12.5px", borderRadius: "9999px" }}
+                    >
+                      + Attach Data File
+                    </button>
+                  </div>
                 </div>
 
                 {(!selectedExp?.characterization_images || selectedExp.characterization_images.length === 0) ? (
@@ -1206,7 +1897,7 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12 }}>
                     {selectedExp.characterization_images.map((img, idx) => (
                       <div
-                        key={idx}
+                        key={img.url || idx}
                         className="card"
                         style={{
                           padding: "8px",
@@ -1228,7 +1919,7 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
                           onClick={() => setEnlargedImage(img.url)}
                           title="Click to enlarge"
                         >
-                          <img
+                          <AuthenticatedImage
                             src={img.url}
                             alt={img.original_filename || "Micrograph"}
                             style={{ width: "100%", height: "100%", objectFit: "cover" }}
@@ -1279,6 +1970,83 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
                     ))}
                   </div>
                 )}
+
+                {selectedExp?.characterization_files && selectedExp.characterization_files.length > 0 && (
+                  <div style={{ marginTop: "14px" }}>
+                    <span className="metric-label" style={{ display: "block", marginBottom: "8px" }}>
+                      ATTACHED CHARACTERIZATION DATA FILES ({selectedExp.characterization_files.length})
+                    </span>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                      {selectedExp.characterization_files.map((cf, idx) => (
+                        <div
+                          key={cf.url || idx}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            padding: "8px 12px",
+                            borderRadius: "6px",
+                            background: "var(--bg-subtle)",
+                            border: "1px solid var(--border)",
+                            fontSize: "12.5px",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+                            <span className="badge badge-blue" style={{ fontSize: "10.5px" }}>
+                              {cf.file_category || "Data File"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await downloadAuthenticatedFile(cf.url, cf.original_filename);
+                                } catch (err: any) {
+                                  alert(err?.message || "Failed to download file.");
+                                }
+                              }}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                padding: 0,
+                                cursor: "pointer",
+                                color: "var(--primary)",
+                                fontWeight: 600,
+                                textAlign: "left",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                              title={`Download ${cf.original_filename}`}
+                            >
+                              📄 {cf.original_filename}
+                            </button>
+                            {cf.modality && (
+                              <span className="badge" style={{ fontSize: "10px", background: "#eef2ff", color: "#3730a3" }}>
+                                {cf.modality}
+                              </span>
+                            )}
+                            {cf.notes && (
+                              <span style={{ color: "var(--text-muted)", fontSize: "11.5px" }}>— {cf.notes}</span>
+                            )}
+                            {(cf as any).summary_text && (
+                              <span style={{ color: "#0369a1", fontSize: "11px" }} title={(cf as any).summary_text}>
+                                · {(cf as any).summary_text.slice(0, 90)}{(cf as any).summary_text.length > 90 ? "…" : ""}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => handleDeleteExpFile(cf.url, e)}
+                            title="Remove file"
+                            style={{ background: "none", border: "none", color: "#ef4444", cursor: "pointer", fontSize: "12px", padding: "2px 6px" }}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -1318,7 +2086,9 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
-              <h3 style={{ margin: 0, fontSize: "18px", color: "#0f172a" }}>Attach Characterization Image</h3>
+              <h3 style={{ margin: 0, fontSize: "18px", color: "#0f172a" }}>
+                {attachMode === "image" ? "Attach Characterization Image" : "Attach Characterization Data File"}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowAttachModal(false)}
@@ -1330,29 +2100,46 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
 
             <form onSubmit={handleUploadImageToExperiment}>
               <div className="form-group" style={{ marginBottom: "14px" }}>
-                <label style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>Select Image File (Max 25MB)</label>
+                <label style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
+                  {attachMode === "image" ? "Select Image File (Max 25MB)" : "Select Characterization File (.pdf, .csv, .txt, .xlsx, .json, .xy)"}
+                </label>
                 <input
                   type="file"
                   required
-                  accept=".png,.jpg,.jpeg,.webp,.tiff,.tif"
+                  accept={attachMode === "image" ? ".png,.jpg,.jpeg,.webp,.tiff,.tif" : ".pdf,.csv,.txt,.xlsx,.xls,.json,.xy,.dat,.png,.jpg,.jpeg"}
                   onChange={(e) => setAttachFile(e.target.files?.[0] || null)}
                   style={{ width: "100%", padding: "8px", fontSize: "13px" }}
                 />
               </div>
 
               <div className="form-group" style={{ marginBottom: "14px" }}>
-                <label style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>Image Category</label>
-                <select
-                  value={attachType}
-                  onChange={(e) => setAttachType(e.target.value)}
-                  style={{ width: "100%", padding: "8px", fontSize: "13px", borderRadius: "6px", border: "1px solid var(--border)" }}
-                >
-                  <option value="SEM Micrograph">SEM Micrograph (Particle Morphology)</option>
-                  <option value="XRD Pattern">XRD Pattern (Phase Purity)</option>
-                  <option value="TEM Analysis">TEM Analysis (Atomic Resolution / Lattice Fringes)</option>
-                  <option value="Electrode Photo">Electrode / Calendered Foil Photo</option>
-                  <option value="EIS Nyquist Plot">EIS Nyquist Plot</option>
-                </select>
+                <label style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
+                  {attachMode === "image" ? "Image Category" : "File Category"}
+                </label>
+                {attachMode === "image" ? (
+                  <select
+                    value={attachType}
+                    onChange={(e) => setAttachType(e.target.value)}
+                    style={{ width: "100%", padding: "8px", fontSize: "13px", borderRadius: "6px", border: "1px solid var(--border)" }}
+                  >
+                    <option value="SEM Micrograph">SEM Micrograph (Particle Morphology)</option>
+                    <option value="XRD Pattern">XRD Pattern (Phase Purity)</option>
+                    <option value="TEM Analysis">TEM Analysis (Atomic Resolution / Lattice Fringes)</option>
+                    <option value="Electrode Photo">Electrode / Calendered Foil Photo</option>
+                    <option value="EIS Nyquist Plot">EIS Nyquist Plot</option>
+                  </select>
+                ) : (
+                  <select
+                    value={attachFileCategory}
+                    onChange={(e) => setAttachFileCategory(e.target.value)}
+                    style={{ width: "100%", padding: "8px", fontSize: "13px", borderRadius: "6px", border: "1px solid var(--border)" }}
+                  >
+                    <option value="XRD Data / Report">XRD Data / Report</option>
+                    <option value="BET Isotherm Data">BET Isotherm Data</option>
+                    <option value="EIS / Cycling Log">EIS / Cycling Log</option>
+                    <option value="Lab Notebook PDF">Lab Notebook PDF</option>
+                  </select>
+                )}
               </div>
 
               <div className="form-group" style={{ marginBottom: "18px" }}>
@@ -1436,7 +2223,7 @@ export const ExperimentManagementView: React.FC<ExperimentManagementViewProps> =
             >
               ✕
             </button>
-            <img
+            <AuthenticatedImage
               src={enlargedImage}
               alt="Enlarged characterization micrograph"
               style={{ maxWidth: "85vw", maxHeight: "80vh", objectFit: "contain", borderRadius: "8px", display: "block" }}

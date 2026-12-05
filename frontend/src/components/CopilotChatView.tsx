@@ -8,28 +8,46 @@ import {
   type UploadedCopilotDoc,
 } from "../api";
 import { copyToClipboard, formatAnswerForClipboard } from "../utils/clipboard";
+import { AuthenticatedImage } from "./AuthenticatedImage";
 
 interface Message {
   id?: string;
+  interaction_id?: string | null;
+  feedback_status?: "none" | "useful" | "not_useful" | "verified_insight";
   sender: "user" | "copilot";
   text: string;
   direct_answer?: string;
   explanation?: string;
   comparison_table?: Array<{
-    paper_id: string;
-    sample: string;
-    composition: string;
-    dopant: string;
-    capacity_0_1c: string;
-    capacity_1c: string;
-    capacity_5c: string;
-    retention: string;
+    paper_id?: string;
+    sample?: string;
+    composition?: string;
+    dopant?: string;
+    category?: string;
+    capacity_0_1c?: string;
+    capacity_1c?: string;
+    capacity_5c?: string;
+    reported_capacity?: string;
+    cycling_retention?: string;
+    retention?: string;
+    synthesis?: string;
+    evidence_source?: string;
+    limitations?: string;
+    [key: string]: any;
   }>;
   citations?: Array<{
     paper_id: string;
     page_number: number;
     sample_label?: string;
     evidence_quote: string;
+    title?: string;
+    author?: string;
+    journal?: string;
+    year?: string | number;
+    doi?: string;
+    source_collection?: string;
+    is_verified?: boolean;
+    [key: string]: any;
   }>;
   conflicts_and_limitations?: string;
   inference_source?: string;
@@ -314,6 +332,8 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
       );
 
       const copilotMsg: Message = {
+        interaction_id: res.interaction_id || null,
+        feedback_status: "none",
         sender: "copilot",
         text: res.response,
         direct_answer: res.direct_answer,
@@ -371,31 +391,178 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
     }
   };
 
-  const renderFormattedText = (text: string) => {
+  const renderInlineMarkdown = (text: string) => {
     if (!text) return null;
+    const tokens: React.ReactNode[] = [];
+    const regex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|_[^_]+_)/g;
+    let lastIndex = 0;
+    let match;
+
+    while ((match = regex.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        tokens.push(text.substring(lastIndex, match.index));
+      }
+      const token = match[0];
+      if (token.startsWith("**") && token.endsWith("**")) {
+        tokens.push(<strong key={match.index}>{token.slice(2, -2)}</strong>);
+      } else if (token.startsWith("`") && token.endsWith("`")) {
+        tokens.push(<code key={match.index}>{token.slice(1, -1)}</code>);
+      } else if ((token.startsWith("*") && token.endsWith("*")) || (token.startsWith("_") && token.endsWith("_"))) {
+        tokens.push(<em key={match.index}>{token.slice(1, -1)}</em>);
+      }
+      lastIndex = regex.lastIndex;
+    }
+    if (lastIndex < text.length) {
+      tokens.push(text.substring(lastIndex));
+    }
+    return tokens.length > 0 ? tokens : text;
+  };
+
+  const parseMarkdownTable = (tableLines: string[], key: string | number) => {
+    if (tableLines.length < 2) return null;
+    const headerLine = tableLines[0];
+    const separatorLine = tableLines[1];
+    const isSeparator = /^\|?[\s:-|-]+\|?$/.test(separatorLine);
+    const dataLines = isSeparator ? tableLines.slice(2) : tableLines.slice(1);
+
+    const parseCells = (line: string) => {
+      const raw = line.trim();
+      const stripped = raw.replace(/^\|/, "").replace(/\|$/, "");
+      return stripped.split("|").map((c) => c.trim());
+    };
+
+    const headers = parseCells(headerLine);
+
+    return (
+      <div key={key} className="copilot-table-container">
+        <table className="copilot-table">
+          <thead>
+            <tr>
+              {headers.map((h, hIdx) => (
+                <th key={hIdx}>{renderInlineMarkdown(h)}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {dataLines.map((dLine, rIdx) => {
+              const cells = parseCells(dLine);
+              if (cells.length === 1 && !cells[0]) return null;
+              return (
+                <tr key={rIdx}>
+                  {headers.map((_, cIdx) => (
+                    <td key={cIdx}>
+                      {renderInlineMarkdown(cells[cIdx] || "—")}
+                    </td>
+                  ))}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
+  const renderFormattedText = (rawText: string, directAnswer?: string) => {
+    if (!rawText) return null;
+
+    // Deduplicate: If directAnswer is already shown in the top callout card, strip duplicate direct answer preamble
+    let text = rawText;
+    if (directAnswer && directAnswer.trim().length > 10) {
+      const cleanDir = directAnswer.trim();
+      text = text.replace(/^###\s*(?:🔬\s*)?(?:LMFP\s+Scientific\s+Evidence\s+Summary|Uploaded\s+Paper\s+Evidence\s+Analysis|Uploaded\s+Paper\s+Grounded\s+Analysis)\s*\n+/i, "");
+      text = text.replace(/^\*{0,2}Direct Answer\*{0,2}:?\s*\n*/i, "");
+
+      // If body text starts with exact direct answer or its first sentence, slice it off
+      if (text.startsWith(cleanDir)) {
+        text = text.slice(cleanDir.length).trim();
+      } else {
+        const firstSentence = cleanDir.split(/(?<=[.!?])\s+/)[0];
+        if (firstSentence && firstSentence.length > 20 && text.startsWith(firstSentence)) {
+          text = text.slice(firstSentence.length).trim();
+        }
+      }
+    }
+
     const lines = text.split("\n");
-    return lines.map((line, lIdx) => {
+    const elements: React.ReactNode[] = [];
+    let currentTableLines: string[] = [];
+    let inTable = false;
+
+    const flushTable = (idx: number) => {
+      if (currentTableLines.length > 0) {
+        elements.push(parseMarkdownTable(currentTableLines, `tbl-${idx}`));
+        currentTableLines = [];
+        inTable = false;
+      }
+    };
+
+    lines.forEach((line, lIdx) => {
       const trimmed = line.trim();
-      if (trimmed.startsWith("### ")) {
-        return (
-          <h4 key={lIdx} style={{ fontSize: "13px", fontWeight: 700, margin: "10px 0 4px", color: "var(--text-main)" }}>
-            {trimmed.replace(/^###\s*/, "")}
-          </h4>
-        );
+
+      // Detect table rows: starts and ends with '|' or contains multiple '|'
+      const isTableRow = trimmed.startsWith("|") && trimmed.includes("|") && trimmed.length > 3;
+
+      if (isTableRow) {
+        inTable = true;
+        currentTableLines.push(trimmed);
+      } else {
+        if (inTable) {
+          flushTable(lIdx);
+        }
+
+        if (trimmed.startsWith("### ")) {
+          elements.push(
+            <h4 key={lIdx} style={{ fontSize: "13px", fontWeight: 700, margin: "12px 0 5px", color: "var(--text-main)" }}>
+              {renderInlineMarkdown(trimmed.replace(/^###\s*/, ""))}
+            </h4>
+          );
+        } else if (trimmed.startsWith("## ")) {
+          elements.push(
+            <h3 key={lIdx} style={{ fontSize: "14px", fontWeight: 700, margin: "14px 0 6px", color: "#38bdf8" }}>
+              {renderInlineMarkdown(trimmed.replace(/^##\s*/, ""))}
+            </h3>
+          );
+        } else if (trimmed.startsWith("• ") || trimmed.startsWith("- ")) {
+          elements.push(
+            <div key={lIdx} style={{ marginLeft: "8px", marginBottom: "4px", color: "var(--text-secondary)", lineHeight: "1.5" }}>
+              • {renderInlineMarkdown(trimmed.replace(/^[•\-]\s*/, ""))}
+            </div>
+          );
+        } else if (trimmed.startsWith("⚠️ ")) {
+          elements.push(
+            <div
+              key={lIdx}
+              style={{
+                marginTop: "10px",
+                marginBottom: "8px",
+                padding: "8px 12px",
+                background: "rgba(245, 158, 11, 0.08)",
+                borderLeft: "3px solid #f59e0b",
+                borderRadius: "4px",
+                fontSize: "12px",
+                color: "#fbbf24",
+                lineHeight: "1.5",
+              }}
+            >
+              {renderInlineMarkdown(trimmed)}
+            </div>
+          );
+        } else {
+          elements.push(
+            <div key={lIdx} style={{ minHeight: trimmed ? "auto" : "6px", marginBottom: "4px", lineHeight: "1.55" }}>
+              {renderInlineMarkdown(line)}
+            </div>
+          );
+        }
       }
-      if (trimmed.startsWith("• ")) {
-        return (
-          <div key={lIdx} style={{ marginLeft: "8px", marginBottom: "3px", color: "var(--text-secondary)" }}>
-            {trimmed}
-          </div>
-        );
-      }
-      return (
-        <div key={lIdx} style={{ minHeight: trimmed ? "auto" : "6px", marginBottom: "2px" }}>
-          {line}
-        </div>
-      );
     });
+
+    if (inTable) {
+      flushTable(lines.length);
+    }
+
+    return elements;
   };
 
   return (
@@ -531,7 +698,7 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                     {/* User Attached Image Thumbnail */}
                     {isUser && m.attached_image_url && (
                       <div style={{ marginBottom: "8px" }}>
-                        <img
+                        <AuthenticatedImage
                           src={m.attached_image_url}
                           alt="Attached characterization"
                           style={{
@@ -582,44 +749,46 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                       </div>
                     )}
 
-                    {/* Main Text */}
+                    {/* Main Text with Deduplication and Aligned Markdown Tables */}
                     <div style={{ fontSize: "13.5px", lineHeight: "1.55" }}>
-                      {!isUser ? renderFormattedText(m.text) : <span style={{ whiteSpace: "pre-line" }}>{m.text}</span>}
+                      {!isUser ? renderFormattedText(m.text, m.direct_answer) : <span style={{ whiteSpace: "pre-line" }}>{m.text}</span>}
                     </div>
 
-                    {/* Multi-Paper Comparison Table if available */}
-                    {!isUser && m.comparison_table && m.comparison_table.length > 0 && (
-                      <div style={{ marginTop: "14px", overflowX: "auto" }}>
+                    {/* Multi-Paper Comparison Table if available and not already in markdown */}
+                    {!isUser && m.comparison_table && m.comparison_table.length > 0 && !(m.text && /\|.+\|/.test(m.text)) && (
+                      <div className="copilot-table-container">
                         <div
                           style={{
                             fontSize: "10.5px",
                             fontWeight: 700,
-                            color: "var(--text-muted)",
+                            color: "#94a3b8",
                             textTransform: "uppercase",
-                            marginBottom: "6px",
-                            letterSpacing: "0.4px",
+                            padding: "8px 12px 4px",
+                            letterSpacing: "0.5px",
                           }}
                         >
-                          EVIDENCE COMPARISON
+                          EVIDENCE COMPARISON MATRIX
                         </div>
-                        <table className="data-table" style={{ fontSize: "11.5px", width: "100%", color: "#0f172a" }}>
+                        <table className="copilot-table">
                           <thead>
-                            <tr style={{ background: "var(--bg-subtle)" }}>
-                              <th style={{ color: "#0f172a" }}>Paper</th>
-                              <th style={{ color: "#0f172a" }}>Composition</th>
-                              <th style={{ color: "#0f172a" }}>0.1C</th>
-                              <th style={{ color: "#0f172a" }}>2C / 5C</th>
-                              <th style={{ color: "#0f172a" }}>Retention</th>
+                            <tr>
+                              <th>Study / Paper</th>
+                              <th>Composition / Formula</th>
+                              <th>Dopant Chemistry</th>
+                              <th>0.1C Capacity</th>
+                              <th>1C / 5C Rate</th>
+                              <th>Retention</th>
                             </tr>
                           </thead>
                           <tbody>
                             {m.comparison_table.map((row, rIdx) => (
                               <tr key={rIdx}>
-                                <td style={{ color: "#0f172a" }}><strong>{row.paper_id}</strong></td>
-                                <td style={{ color: "#0f172a" }}><code>{row.composition}</code></td>
-                                <td style={{ color: "#0f172a", fontWeight: 600 }}>{row.capacity_0_1c}</td>
-                                <td style={{ color: "#0f172a", fontWeight: 600 }}>{row.capacity_5c || row.capacity_1c || "—"}</td>
-                                <td style={{ color: "#0f172a", fontWeight: 600 }}>{row.retention}</td>
+                                <td><strong>{row.paper_id}</strong></td>
+                                <td><code>{row.composition || row.sample || "—"}</code></td>
+                                <td>{row.dopant || "—"}</td>
+                                <td style={{ fontWeight: 600 }}>{row.capacity_0_1c || row.reported_capacity || "—"}</td>
+                                <td style={{ fontWeight: 600 }}>{row.capacity_5c || row.capacity_1c || "—"}</td>
+                                <td style={{ fontWeight: 600 }}>{row.retention || row.cycling_retention || "—"}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -627,19 +796,107 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                       </div>
                     )}
 
-                    {/* Evidence Citations */}
-                    {!isUser && m.citations && m.citations.length > 0 && (
-                      <div style={{ marginTop: "12px", paddingTop: "8px", borderTop: "1px solid var(--border)" }}>
-                        <span style={{ fontSize: "10.5px", fontWeight: 700, color: "var(--text-muted)", display: "block", marginBottom: "4px" }}>
-                          CITATIONS &amp; GROUNDED EVIDENCE:
-                        </span>
-                        {m.citations.map((c, cIdx) => (
-                          <div key={cIdx} style={{ fontSize: "11.5px", color: "var(--text-secondary)", marginBottom: "4px", lineHeight: "1.4" }}>
-                            <strong style={{ color: "var(--primary)" }}>{c.paper_id}</strong> (Page {c.page_number}): "{c.evidence_quote}"
+                    {/* Grounded Evidence Citations (Grouped by Source) */}
+                    {!isUser && m.citations && m.citations.length > 0 && (() => {
+                      const uploadedCites = m.citations.filter(
+                        (c: any) => c.source_collection === "Uploaded Paper" || c.paper_id?.includes("Uploaded") || c.doi?.includes("Uploaded")
+                      );
+                      const masterCites = m.citations.filter((c: any) => !uploadedCites.includes(c));
+
+                      const renderCiteCard = (c: any, cIdx: number, isUploaded: boolean) => {
+                        const hasRealDoi = c.doi && c.doi.startsWith("10.");
+                        const badgeText = isUploaded
+                          ? "📄 Uploaded Paper"
+                          : c.source_type === "lab_experiment"
+                          ? "🧪 Measured Lab Experiment"
+                          : c.source_type === "characterization_artifact"
+                          ? "🔬 Characterization Data"
+                          : c.source_type === "copilot_insight"
+                          ? "💡 Verified Research Insight"
+                          : "📚 ECMT Master Literature";
+                        return (
+                          <div key={cIdx} className={`copilot-citation-card ${isUploaded ? "uploaded" : ""}`}>
+                            <div className="copilot-citation-meta">
+                              <span className={`copilot-citation-badge ${isUploaded ? "uploaded" : ""}`}>
+                                {badgeText}
+                              </span>
+                              <strong style={{ color: "var(--primary)", fontSize: "12px" }}>
+                                {c.title || c.paper_id}
+                              </strong>
+                              {c.author && c.author !== "Not declared in PDF headers" && (
+                                <span style={{ color: "var(--text-muted)", fontSize: "11px" }}>
+                                  by {c.author}
+                                </span>
+                              )}
+                              {(c.journal || c.year) && (
+                                <span style={{ color: "var(--text-secondary)", fontSize: "11px", fontStyle: "italic" }}>
+                                  {c.journal || ""}{c.year ? ` (${c.year})` : ""}
+                                </span>
+                              )}
+                              <span style={{ color: "var(--text-muted)", fontSize: "11px" }}>
+                                · Page {c.page_number || 1}
+                              </span>
+                              {hasRealDoi ? (
+                                <a
+                                  href={`https://doi.org/${c.doi}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="copilot-citation-doi"
+                                >
+                                  DOI: {c.doi}
+                                </a>
+                              ) : (
+                                <span style={{ color: "var(--text-muted)", fontSize: "10.5px" }}>
+                                  {c.doi ? `DOI: ${c.doi}` : "DOI: Unverified"}
+                                </span>
+                              )}
+                            </div>
+                            {c.evidence_quote && (
+                              <div
+                                style={{
+                                  fontSize: "11.5px",
+                                  color: "var(--text-secondary)",
+                                  marginTop: "3px",
+                                  fontStyle: "italic",
+                                  borderLeft: "2px solid rgba(56, 189, 248, 0.3)",
+                                  paddingLeft: "8px",
+                                }}
+                              >
+                                "{c.evidence_quote}"
+                              </div>
+                            )}
                           </div>
-                        ))}
-                      </div>
-                    )}
+                        );
+                      };
+
+                      return (
+                        <div className="copilot-citation-group">
+                          {uploadedCites.length > 0 && (
+                            <div style={{ marginBottom: "8px" }}>
+                              <div className="copilot-citation-title">
+                                <span>📄 Uploaded Document Citations</span>
+                                <span style={{ fontWeight: 400, fontSize: "10.5px", color: "#64748b" }}>
+                                  (Grounded on uploaded PDF text)
+                                </span>
+                              </div>
+                              {uploadedCites.map((c, i) => renderCiteCard(c, i, true))}
+                            </div>
+                          )}
+
+                          {masterCites.length > 0 && (
+                            <div>
+                              <div className="copilot-citation-title">
+                                <span>📚 ECMT Master Literature Citations</span>
+                                <span style={{ fontWeight: 400, fontSize: "10.5px", color: "#64748b" }}>
+                                  (1,215 peer-reviewed benchmark records)
+                                </span>
+                              </div>
+                              {masterCites.map((c, i) => renderCiteCard(c, i, false))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* Action Bar: Copy Actions & Workflows */}
                     <div
@@ -673,6 +930,61 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                           >
                             ⌁ Simulate (ML)
                           </button>
+                          {m.interaction_id && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{
+                                  fontSize: "10.5px",
+                                  padding: "3px 8px",
+                                  borderColor: m.feedback_status === "useful" ? "#16a34a" : undefined,
+                                  color: m.feedback_status === "useful" ? "#15803d" : undefined,
+                                }}
+                                onClick={async () => {
+                                  if (!m.interaction_id) return;
+                                  try {
+                                    await api.submitCopilotFeedback({
+                                      interaction_id: m.interaction_id,
+                                      feedback_status: "useful",
+                                    });
+                                    setMessages((prev) =>
+                                      prev.map((item, j) => (j === idx ? { ...item, feedback_status: "useful" } : item))
+                                    );
+                                  } catch {
+                                    // ignore anonymous or transient feedback rejection gracefully
+                                  }
+                                }}
+                              >
+                                {m.feedback_status === "useful" ? "✓ Saved Insight" : "👍 Useful"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{
+                                  fontSize: "10.5px",
+                                  padding: "3px 8px",
+                                  color: m.feedback_status === "not_useful" ? "#dc2626" : undefined,
+                                }}
+                                onClick={async () => {
+                                  if (!m.interaction_id) return;
+                                  try {
+                                    await api.submitCopilotFeedback({
+                                      interaction_id: m.interaction_id,
+                                      feedback_status: "not_useful",
+                                    });
+                                    setMessages((prev) =>
+                                      prev.map((item, j) => (j === idx ? { ...item, feedback_status: "not_useful" } : item))
+                                    );
+                                  } catch {
+                                    // ignore gracefully
+                                  }
+                                }}
+                              >
+                                👎
+                              </button>
+                            </>
+                          )}
                         </div>
                       ) : <div />}
 
@@ -941,7 +1253,14 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                 }
               }}
               disabled={loading || uploading}
-              style={{ flex: 1, padding: "8px 12px", fontSize: "13px" }}
+              style={{
+                flex: 1,
+                padding: "8px 12px",
+                fontSize: "13px",
+                color: "var(--text-main)",
+                backgroundColor: "var(--bg-card)",
+                caretColor: "var(--primary)",
+              }}
             />
             <button
               type="button"
@@ -982,7 +1301,14 @@ export const CopilotChatView: React.FC<CopilotChatViewProps> = ({ onNavigate }) 
                     loadDiscoveryData(discoveryQuery);
                   }
                 }}
-                style={{ flex: 1, padding: "6px 10px", fontSize: "12px" }}
+                style={{
+                  flex: 1,
+                  padding: "6px 10px",
+                  fontSize: "12px",
+                  color: "var(--text-main)",
+                  backgroundColor: "var(--bg-card)",
+                  caretColor: "var(--primary)",
+                }}
               />
               <button
                 type="button"

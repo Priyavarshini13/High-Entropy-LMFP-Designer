@@ -1090,34 +1090,112 @@ a:hover {
 .form-group label {
   display: block;
   font-size: 13.5px;
-  font-weight: 500;
-  color: #cbd5e1;
-  margin-bottom: 5px;
+  font-weight: 600;
+  color: var(--text-secondary, #334155);
+  margin-bottom: 6px;
 }
 
 .input-field,
 input[type="text"],
 input[type="number"],
+input[type="search"],
+input[type="email"],
+input[type="password"],
 select,
 textarea {
   width: 100%;
-  background-color: rgba(15, 23, 42, 0.85);
-  color: #f8fafc;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: var(--bg-card, #ffffff);
+  color: var(--text-main, #0f172a);
+  border: 1px solid var(--border-strong, #cbd5e1);
   border-radius: 6px;
   padding: 9px 13px;
-  font-size: 14.5px;
+  font-size: 14px;
+  caret-color: var(--primary, #2563eb);
   transition: all 0.15s ease;
+  font-family: inherit;
+}
+
+.input-field::placeholder,
+input[type="text"]::placeholder,
+input[type="number"]::placeholder,
+input[type="search"]::placeholder,
+textarea::placeholder {
+  color: var(--text-muted, #94a3b8);
+  opacity: 0.85;
 }
 
 .input-field:focus,
 input[type="text"]:focus,
 input[type="number"]:focus,
+input[type="search"]:focus,
+input[type="email"]:focus,
+input[type="password"]:focus,
 select:focus,
 textarea:focus {
   outline: none;
+  background-color: var(--bg-card, #ffffff);
+  color: var(--text-main, #0f172a);
+  border-color: var(--primary, #2563eb);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.input-field:read-only,
+input[type="text"]:read-only,
+input[type="number"]:read-only,
+textarea:read-only {
+  background-color: var(--bg-subtle, #f8fafc);
+  color: var(--text-main, #0f172a);
+  border-color: var(--border, #e2e8f0);
+  cursor: default;
+}
+
+[data-theme="dark"] .form-group label {
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .input-field,
+[data-theme="dark"] input[type="text"],
+[data-theme="dark"] input[type="number"],
+[data-theme="dark"] input[type="search"],
+[data-theme="dark"] input[type="email"],
+[data-theme="dark"] input[type="password"],
+[data-theme="dark"] select,
+[data-theme="dark"] textarea {
+  background-color: rgba(15, 23, 42, 0.85);
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.15);
+  caret-color: #38bdf8;
+}
+
+[data-theme="dark"] .input-field::placeholder,
+[data-theme="dark"] input[type="text"]::placeholder,
+[data-theme="dark"] input[type="number"]::placeholder,
+[data-theme="dark"] input[type="search"]::placeholder,
+[data-theme="dark"] textarea::placeholder {
+  color: #94a3b8;
+}
+
+[data-theme="dark"] .input-field:focus,
+[data-theme="dark"] input[type="text"]:focus,
+[data-theme="dark"] input[type="number"]:focus,
+[data-theme="dark"] input[type="search"]:focus,
+[data-theme="dark"] input[type="email"]:focus,
+[data-theme="dark"] input[type="password"]:focus,
+[data-theme="dark"] select:focus,
+[data-theme="dark"] textarea:focus {
+  background-color: rgba(15, 23, 42, 0.95);
+  color: #f8fafc;
   border-color: #38bdf8;
   box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
+}
+
+[data-theme="dark"] .input-field:read-only,
+[data-theme="dark"] input[type="text"]:read-only,
+[data-theme="dark"] input[type="number"]:read-only,
+[data-theme="dark"] textarea:read-only {
+  background-color: rgba(15, 23, 42, 0.5);
+  color: #cbd5e1;
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
 /* Alerts and Banners */
@@ -1742,4 +1820,160 @@ textarea:focus {
 .profile-dropdown-item:hover {
   background: rgba(239, 68, 68, 0.08);
 }
+
+/* ==========================================================================
+   Copilot Evidence & Comparison Tables
+   ========================================================================== */
+.copilot-table-container {
+  width: 100%;
+  max-width: 100%;
+  max-height: 420px;
+  overflow-x: auto;
+  overflow-y: auto;
+  margin: 12px 0 16px;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 8px;
+  background: var(--bg-card, #ffffff);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  box-sizing: border-box;
+}
+
+.copilot-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-main, #0f172a);
+  text-align: left;
+}
+
+.copilot-table th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background-color: var(--bg-subtle, #f8fafc);
+  color: var(--text-main, #0f172a);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 10px 12px;
+  border-bottom: 2px solid var(--border-strong, #cbd5e1);
+  border-right: 1px solid var(--border, #e2e8f0);
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.copilot-table th:last-child {
+  border-right: none;
+}
+
+.copilot-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  border-right: 1px solid var(--border, #e2e8f0);
+  vertical-align: top;
+  color: var(--text-main, #0f172a);
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+.copilot-table td:last-child {
+  border-right: none;
+}
+
+.copilot-table tr:last-child td {
+  border-bottom: none;
+}
+
+.copilot-table tr:nth-child(even) td {
+  background-color: var(--bg-subtle, #f8fafc);
+}
+
+.copilot-table tr:hover td {
+  background-color: rgba(14, 165, 233, 0.05);
+}
+
+.copilot-table code {
+  font-size: 11px;
+  background: var(--bg-subtle, #f1f5f9);
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border, #cbd5e1);
+  color: #0369a1;
+  font-family: monospace;
+  word-break: break-all;
+}
+
+/* Citations & Source Metadata */
+.copilot-citation-group {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, #e2e8f0);
+}
+
+.copilot-citation-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted, #64748b);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.copilot-citation-card {
+  padding: 9px 12px;
+  margin-bottom: 6px;
+  background: var(--bg-card, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-left: 3px solid #0284c7;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-main, #0f172a);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.copilot-citation-card.uploaded {
+  border-left-color: #059669;
+}
+
+.copilot-citation-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.copilot-citation-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(14, 165, 233, 0.1);
+  color: #0284c7;
+  border: 1px solid rgba(14, 165, 233, 0.3);
+}
+
+.copilot-citation-badge.uploaded {
+  background: rgba(16, 185, 129, 0.1);
+  color: #059669;
+  border-color: rgba(16, 185, 129, 0.3);
+}
+
+.copilot-citation-doi {
+  color: #0284c7;
+  text-decoration: underline;
+  font-size: 11px;
+}
+
+.copilot-citation-doi:hover {
+  color: #0369a1;
+}
+
 

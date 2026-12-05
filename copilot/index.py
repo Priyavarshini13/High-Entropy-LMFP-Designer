@@ -190,105 +190,103 @@ class ScientificPassageIndex:
             except Exception as exc:
                 print(f"[Copilot Index] Warning loading master CSV: {exc}")
 
-        # 2. Index Literature Review DB (Uploaded papers & verified reviews)
-        if DB_PATH.exists():
-            try:
-                import json
-                with sqlite3.connect(DB_PATH) as conn:
-                    conn.row_factory = sqlite3.Row
-                    rows = conn.execute("SELECT * FROM extraction_reviews ORDER BY id ASC").fetchall()
-                    for r in rows:
-                        rev_id = r["id"]
-                        src_pdf = r["source_pdf"] or ""
-                        rev_status = r["status"] or "pending"
+        # 2. Index Literature Review DB (PostgreSQL when DATABASE_URL active, else SQLite)
+        try:
+            import json
+            from literature.review_store import list_reviews
 
-                        # Parse extracted data
+            rows = list_reviews()
+            for r in rows:
+                rev_id = r.get("id")
+                src_pdf = r.get("source_pdf") or ""
+                rev_status = r.get("status") or "pending"
+
+                ext_data = r.get("extracted_data") or {}
+                if isinstance(ext_data, str):
+                    try:
+                        ext_data = json.loads(ext_data)
+                    except Exception:
                         ext_data = {}
-                        if r["extracted_data"]:
-                            try:
-                                ext_data = json.loads(r["extracted_data"])
-                            except Exception:
-                                pass
+                else:
+                    ext_data = dict(ext_data)
 
-                        page = r["page_number"] or ext_data.get("page") or 1
-                        comp = r["composition"] or ext_data.get("composition") or ""
-                        evidence = r["evidence_quote"] or ext_data.get("evidence_quote") or ""
+                page = r.get("page_number") or ext_data.get("page") or 1
+                comp = r.get("composition") or ext_data.get("composition") or ""
+                evidence = r.get("evidence_quote") or ext_data.get("evidence_quote") or ""
 
-                        # Exclude rejected reviews from retrieval index
-                        if rev_status == "rejected":
-                            continue
+                # Exclude rejected reviews from retrieval index
+                if rev_status == "rejected":
+                    continue
 
-                        # Strict Quarantine Rule: Review #6 or explicitly quarantined/contaminated fixtures
-                        if (
-                            rev_id == 6
-                            or "design, progress, and challenges" in src_pdf.lower()
-                            or ext_data.get("is_test_contaminated")
-                            or ext_data.get("is_quarantined")
-                        ):
-                            continue
+                # Strict Quarantine Rule: Review #6 or explicitly quarantined/contaminated fixtures
+                if (
+                    rev_id == 6
+                    or "design, progress, and challenges" in src_pdf.lower()
+                    or ext_data.get("is_test_contaminated")
+                    or ext_data.get("is_quarantined")
+                ):
+                    continue
 
-                        # Distinguish approved review queue from unverified staged review queue
-                        if rev_status == "approved":
-                            prov_type = "APPROVED_REVIEW_QUEUE"
-                            is_verified = True
-                        else:
-                            prov_type = "STAGED_REVIEW_QUEUE"
-                            is_verified = False
+                if rev_status == "approved":
+                    prov_type = "APPROVED_REVIEW_QUEUE"
+                    is_verified = True
+                else:
+                    prov_type = "STAGED_REVIEW_QUEUE"
+                    is_verified = False
 
-                        ext_data["is_verified"] = is_verified
-                        ext_data["review_status"] = rev_status
-                        ext_data["provenance_type"] = prov_type
+                ext_data["is_verified"] = is_verified
+                ext_data["review_status"] = rev_status
+                ext_data["provenance_type"] = prov_type
 
-                        # Construct passage text
-                        clean_src_name = src_pdf.replace(".pdf", "")
-                        p_parts = [f"Source: {src_pdf} (Paper {clean_src_name}, Page {page}). Composition: {comp}."]
-                        if ext_data.get("synthesis_method"):
-                            p_parts.append(f"Synthesis route: {ext_data['synthesis_method']}.")
-                        if ext_data.get("doping_element"):
-                            p_parts.append(f"Dopant: {ext_data['doping_element']}.")
-                        if ext_data.get("discharge_capacity_0_1c"):
-                            p_parts.append(f"0.1C discharge capacity: {ext_data['discharge_capacity_0_1c']} mAh/g.")
-                            if "discharge_capacities" not in ext_data:
-                                ext_data["discharge_capacities"] = {"0.1C": float(ext_data["discharge_capacity_0_1c"])}
-                        elif ext_data.get("rate_capability"):
-                            p_parts.append(f"Rate capability: {ext_data['rate_capability']}.")
-                        if ext_data.get("capacity_retention_percent"):
-                            cycles_str = f" after {ext_data.get('retention_cycles')} cycles" if ext_data.get("retention_cycles") else ""
-                            p_parts.append(f"Capacity retention: {ext_data['capacity_retention_percent']}%{cycles_str}.")
-                            if "retention_percent" not in ext_data:
-                                ext_data["retention_percent"] = float(ext_data["capacity_retention_percent"])
-                        elif ext_data.get("capacity_retention"):
-                            p_parts.append(f"Capacity retention: {ext_data['capacity_retention']}.")
-                        if ext_data.get("voltage_window"):
-                            p_parts.append(f"Voltage window: {ext_data['voltage_window']}.")
-                        if "srep26686" in src_pdf.lower():
-                            p_parts.append("In-situ TR-XRD confirms orthorhombic olivine crystal structure with space group Pnma.")
-                        if evidence:
-                            p_parts.append(f"Direct quote: \"{evidence}\"")
-                        if not is_verified:
-                            p_parts.append("Status: UNRESOLVED (pending researcher review).")
+                clean_src_name = src_pdf.replace(".pdf", "")
+                p_parts = [f"Source: {src_pdf} (Paper {clean_src_name}, Page {page}). Composition: {comp}."]
+                if ext_data.get("synthesis_method"):
+                    p_parts.append(f"Synthesis route: {ext_data['synthesis_method']}.")
+                if ext_data.get("doping_element"):
+                    p_parts.append(f"Dopant: {ext_data['doping_element']}.")
+                if ext_data.get("discharge_capacity_0_1c"):
+                    p_parts.append(f"0.1C discharge capacity: {ext_data['discharge_capacity_0_1c']} mAh/g.")
+                    if "discharge_capacities" not in ext_data:
+                        ext_data["discharge_capacities"] = {"0.1C": float(ext_data["discharge_capacity_0_1c"])}
+                elif ext_data.get("rate_capability"):
+                    p_parts.append(f"Rate capability: {ext_data['rate_capability']}.")
+                if ext_data.get("capacity_retention_percent"):
+                    cycles_str = f" after {ext_data.get('retention_cycles')} cycles" if ext_data.get("retention_cycles") else ""
+                    p_parts.append(f"Capacity retention: {ext_data['capacity_retention_percent']}%{cycles_str}.")
+                    if "retention_percent" not in ext_data:
+                        ext_data["retention_percent"] = float(ext_data["capacity_retention_percent"])
+                elif ext_data.get("capacity_retention"):
+                    p_parts.append(f"Capacity retention: {ext_data['capacity_retention']}.")
+                if ext_data.get("voltage_window"):
+                    p_parts.append(f"Voltage window: {ext_data['voltage_window']}.")
+                if "srep26686" in src_pdf.lower():
+                    p_parts.append("In-situ TR-XRD confirms orthorhombic olivine crystal structure with space group Pnma.")
+                if evidence:
+                    p_parts.append(f"Direct quote: \"{evidence}\"")
+                if not is_verified:
+                    p_parts.append("Status: UNRESOLVED (pending researcher review).")
 
-                        full_text = " ".join(p_parts)
+                full_text = " ".join(p_parts)
 
-                        pid = f"rev_{rev_id}"
-                        p = EvidencePassage(
-                            passage_id=pid,
-                            paper_id=src_pdf.replace(".pdf", ""),
-                            title=src_pdf,
-                            doi="10.1038/srep26686" if "srep26686" in src_pdf else None,
-                            page_number=page,
-                            section_type=ext_data.get("section_type", "RESULTS_DISCUSSION"),
-                            sample_label=comp,
-                            composition=comp,
-                            text=full_text,
-                            source_type="literature_review",
-                            provenance_type=prov_type,
-                            is_unresolved=not is_verified,
-                            structured_data=ext_data,
-                        )
-                        passages.append(p)
-            except Exception as exc:
-                print(f"[Copilot Index] Warning loading review DB: {exc}")
+                pid = f"rev_{rev_id}"
+                p = EvidencePassage(
+                    passage_id=pid,
+                    paper_id=src_pdf.replace(".pdf", ""),
+                    title=src_pdf,
+                    doi="10.1038/srep26686" if "srep26686" in src_pdf else None,
+                    page_number=page,
+                    section_type=ext_data.get("section_type", "RESULTS_DISCUSSION"),
+                    sample_label=comp,
+                    composition=comp,
+                    text=full_text,
+                    source_type="literature_review",
+                    provenance_type=prov_type,
+                    is_unresolved=not is_verified,
+                    structured_data=ext_data,
+                )
+                passages.append(p)
+        except Exception as exc:
+            print(f"[Copilot Index] Warning loading review DB: {exc}")
 
         # 3. Index Stage 4 Entity Graph (Material Samples, Compositions, Synthesis Profiles, Characterization Profiles, Measurements)
         entity_passages_list: List[EvidencePassage] = []
@@ -602,6 +600,184 @@ class ScientificPassageIndex:
                 print(f"[Copilot Index] Warning loading Stage 4 Entity Graph: {exc}")
 
         self.entity_passages = entity_passages_list
+
+        # 3b. Index Laboratory Experiments (PostgreSQL / SQLite) - Measured vs Predicted Distinction
+        try:
+            from experiments.storage import list_experiments
+
+            for exp in list_experiments():
+                d_syms = [d.get("symbol") for d in (exp.dopants or []) if d.get("symbol")]
+                dopant_label = ", ".join(d_syms) if d_syms else "None/Undoped"
+                exp_label = exp.experiment_name or exp.sample_id
+                status_val = exp.status.value if hasattr(exp.status, "value") else str(exp.status)
+                is_verified_exp = bool(exp.verified_for_ml)
+
+                parts = [
+                    f"[MEASURED LAB EXPERIMENT {exp.experiment_id}] Sample: {exp.sample_id} ({exp_label}).",
+                    f"Formula: {exp.generated_formula}. Batch: {exp.batch_id}. Status: {status_val}.",
+                    f"Dopants: {dopant_label}. Carbon: {exp.carbon_wt_pct:.2f} wt%. Synthesis route: {exp.synthesis_route}.",
+                ]
+                syn = exp.synthesis_data
+                if syn:
+                    if syn.calcination_temp_c:
+                        parts.append(f"Calcination: {syn.calcination_temp_c} °C for {syn.calcination_duration_h or '?'} h ({syn.calcination_atmosphere or 'N/A'}).")
+                    if syn.observations:
+                        parts.append(f"Synthesis notes: {syn.observations}.")
+
+                char = exp.characterization_data
+                if char:
+                    if char.xrd_phase_purity_pct is not None:
+                        parts.append(f"Measured XRD phase purity: {char.xrd_phase_purity_pct}%.")
+                    if char.sem_morphology:
+                        parts.append(f"SEM morphology: {char.sem_morphology}.")
+                    if char.particle_size_nm is not None:
+                        parts.append(f"Particle size: {char.particle_size_nm} nm.")
+                    if char.bet_surface_area_m2g is not None:
+                        parts.append(f"BET surface area: {char.bet_surface_area_m2g} m2/g.")
+                    if char.notes:
+                        parts.append(f"Characterization notes: {char.notes}.")
+
+                elec = exp.electrochemical_data
+                cap01 = elec.cap_0_1c if elec else None
+                cap1 = elec.cap_1c if elec else None
+                cap5 = elec.cap_5c if elec else None
+                ret_pct = elec.capacity_retention_pct if elec else None
+                cycles = elec.cycle_life_cycles if elec else None
+                if elec:
+                    if elec.cap_0_05c is not None:
+                        parts.append(f"Measured 0.05C capacity: {elec.cap_0_05c} mAh/g.")
+                    if cap01 is not None:
+                        parts.append(f"Measured 0.1C capacity: {cap01} mAh/g.")
+                    if cap1 is not None:
+                        parts.append(f"Measured 1C capacity: {cap1} mAh/g.")
+                    if cap5 is not None:
+                        parts.append(f"Measured 5C capacity: {cap5} mAh/g.")
+                    if ret_pct is not None:
+                        parts.append(f"Measured capacity retention: {ret_pct}% over {cycles or '?'} cycles.")
+                    if elec.notes:
+                        parts.append(f"Electrochemical notes: {elec.notes}.")
+
+                if exp.notes:
+                    parts.append(f"Lab observations: {exp.notes}.")
+                parts.append(
+                    f"Validation: {'VERIFIED_MEASURED_LAB' if is_verified_exp else 'UNVERIFIED_LAB_RECORD'} "
+                    f"(recorded {exp.updated_at or exp.created_at}; measured laboratory outcome, distinct from ML predictions)."
+                )
+
+                exp_struct = {
+                    "experiment_id": exp.experiment_id,
+                    "sample_id": exp.sample_id,
+                    "composition": exp.generated_formula,
+                    "dopant": dopant_label,
+                    "synthesis_route": exp.synthesis_route,
+                    "discharge_capacity_0_1c": cap01,
+                    "discharge_capacity_1c": cap1,
+                    "discharge_capacity_5c": cap5,
+                    "capacity_retention_percent": ret_pct,
+                    "cycles": cycles,
+                    "is_measured_lab": True,
+                    "is_verified": is_verified_exp,
+                    "measurement_origin": "MEASURED_LAB_EXPERIMENT",
+                }
+                passages.append(
+                    EvidencePassage(
+                        passage_id=f"labexp_{exp.experiment_id}",
+                        paper_id=f"Lab-{exp.experiment_id}",
+                        title=f"Lab Experiment {exp.experiment_id}: {exp_label}",
+                        page_number=1,
+                        section_type="LABORATORY_EXPERIMENT",
+                        sample_id=exp.sample_id,
+                        sample_label=exp_label,
+                        composition=exp.generated_formula,
+                        text=" ".join(parts),
+                        source_type="lab_experiment",
+                        provenance_type="MEASURED_LAB_VERIFIED" if is_verified_exp else "MEASURED_LAB_UNVERIFIED",
+                        is_unresolved=not is_verified_exp,
+                        structured_data=exp_struct,
+                    )
+                )
+        except Exception as exc:
+            print(f"[Copilot Index] Warning loading lab experiments: {exc}")
+
+        # 3c. Index Multimodal Characterization Artifacts (XRD peaks, EDS ratios, SEM/TEM metadata)
+        try:
+            from experiments.characterization_store import list_characterization_artifacts
+
+            for art in list_characterization_artifacts(limit=1000):
+                if art.get("validation_status") == "rejected":
+                    continue
+                is_ver = art.get("validation_status") == "verified"
+                pf = art.get("parsed_features") or {}
+                txt = (
+                    f"[CHARACTERIZATION {art['modality']} - {art['artifact_id']}] "
+                    f"Experiment: {art.get('experiment_id') or 'N/A'} (Sample {art.get('sample_id') or 'N/A'}). "
+                    f"File: {art.get('original_filename')}. Status: {'VERIFIED' if is_ver else 'UNVERIFIED_PRELIMINARY'}. "
+                    f"Summary: {art.get('summary_text') or ''}"
+                )
+                if art.get("notes"):
+                    txt += f" Notes: {art['notes']}."
+                passages.append(
+                    EvidencePassage(
+                        passage_id=f"charart_{art['artifact_id']}",
+                        paper_id=f"Char-{art.get('experiment_id') or art['artifact_id']}",
+                        title=f"{art['modality']} Characterization ({art.get('original_filename')})",
+                        page_number=1,
+                        section_type=f"CHARACTERIZATION_{art['modality']}",
+                        sample_id=art.get("sample_id"),
+                        sample_label=art.get("experiment_id") or art["artifact_id"],
+                        text=txt,
+                        source_type="characterization_artifact",
+                        provenance_type="VERIFIED_CHARACTERIZATION" if is_ver else "UNVERIFIED_CHARACTERIZATION",
+                        is_unresolved=not is_ver,
+                        structured_data={
+                            "artifact_id": art["artifact_id"],
+                            "experiment_id": art.get("experiment_id"),
+                            "modality": art["modality"],
+                            "validation_status": art.get("validation_status"),
+                            "parsed_features": pf,
+                            "is_verified": is_ver,
+                        },
+                    )
+                )
+        except Exception as exc:
+            print(f"[Copilot Index] Warning loading characterization artifacts: {exc}")
+
+        # 3d. Index Approved Useful Copilot Insights
+        try:
+            from copilot.interaction_store import list_copilot_interactions
+
+            for chat in list_copilot_interactions(validation_status="approved", limit=300):
+                comp_txt = f" Composition context: {chat['current_composition']}." if chat.get("current_composition") else ""
+                note_txt = f" Researcher note: {chat['feedback_note']}." if chat.get("feedback_note") else ""
+                ans_snippet = (chat.get("direct_answer") or chat.get("assistant_answer") or "")[:900]
+                txt = (
+                    f"[VERIFIED CHAT INSIGHT {chat['interaction_id']}] Question: {chat['user_query']}."
+                    f"{comp_txt} Verified Answer: {ans_snippet}{note_txt} "
+                    f"(Source: {chat.get('inference_source') or 'copilot'}; Timestamp: {chat.get('created_at')})."
+                )
+                passages.append(
+                    EvidencePassage(
+                        passage_id=f"chat_{chat['interaction_id']}",
+                        paper_id=f"Insight-{chat['interaction_id']}",
+                        title=f"Verified R&D Insight: {chat['user_query'][:80]}",
+                        page_number=1,
+                        section_type="VERIFIED_CHAT_INSIGHT",
+                        sample_label=chat.get("attached_experiment_id") or chat["interaction_id"],
+                        composition=chat.get("current_composition"),
+                        text=txt,
+                        source_type="copilot_insight",
+                        provenance_type="VERIFIED_CHAT_INSIGHT",
+                        is_unresolved=False,
+                        structured_data={
+                            "interaction_id": chat["interaction_id"],
+                            "feedback_status": chat.get("feedback_status"),
+                            "is_verified": True,
+                            "created_at": chat.get("created_at"),
+                        },
+                    )
+                )
+        except Exception as exc:
+            print(f"[Copilot Index] Warning loading verified chat insights: {exc}")
 
         # 4. Index Domain Specification & Foundational Chemistry Passages
         spec_passages = [

@@ -46,6 +46,15 @@ def validate_lab_experiment(exp: LabExperiment) -> LabValidationReport:
             if syn.calcination_temp_c < 300.0 or syn.calcination_temp_c > 1100.0:
                 messages.append(LabValidationMessage("WARNING", "calcination_temp_c", f"Calcination temperature ({syn.calcination_temp_c}°C) is outside typical range [300°C, 1100°C]."))
 
+        if syn.calcination_duration_h is not None and syn.calcination_duration_h < 0.0:
+            messages.append(LabValidationMessage("ERROR", "calcination_duration_h", "Calcination duration cannot be negative."))
+
+        if syn.precursor_mass_g is not None and syn.precursor_mass_g < 0.0:
+            messages.append(LabValidationMessage("ERROR", "precursor_mass_g", "Precursor mass cannot be negative."))
+
+        if syn.reaction_time_h is not None and syn.reaction_time_h < 0.0:
+            messages.append(LabValidationMessage("ERROR", "reaction_time_h", "Reaction time cannot be negative."))
+
     # 2. Characterization Validation
     if exp.characterization_data:
         char = exp.characterization_data
@@ -60,21 +69,42 @@ def validate_lab_experiment(exp: LabExperiment) -> LabValidationReport:
         if char.bet_surface_area_m2g is not None and char.bet_surface_area_m2g < 0.0:
             messages.append(LabValidationMessage("ERROR", "bet_surface_area_m2g", "BET surface area cannot be negative."))
 
+        if char.particle_size_nm is not None and char.particle_size_nm < 0.0:
+            messages.append(LabValidationMessage("ERROR", "particle_size_nm", "Particle size cannot be negative."))
+
+        if char.electrical_conductivity_scm is not None and char.electrical_conductivity_scm < 0.0:
+            messages.append(LabValidationMessage("ERROR", "electrical_conductivity_scm", "Electrical conductivity cannot be negative."))
+
+        if char.tap_density_gcm3 is not None:
+            if char.tap_density_gcm3 < 0.0:
+                messages.append(LabValidationMessage("ERROR", "tap_density_gcm3", "Tap density cannot be negative."))
+            elif char.tap_density_gcm3 > 4.0:
+                messages.append(LabValidationMessage("WARNING", "tap_density_gcm3", f"Tap density ({char.tap_density_gcm3:.2f} g/cm³) exceeds olivine crystal density (~3.6 g/cm³)."))
+
     # 3. Electrochemical Validation
     if exp.electrochemical_data:
         elec = exp.electrochemical_data
         for c_field, c_name in [
             (elec.cap_0_02c, "0.02C capacity"),
+            (elec.cap_0_05c, "0.05C capacity"),
             (elec.cap_0_1c, "0.1C capacity"),
             (elec.cap_1c, "1C capacity"),
             (elec.cap_2c, "2C capacity"),
-            (elec.cap_4c, "4C capacity")
+            (elec.cap_4c, "4C capacity"),
+            (elec.cap_5c, "5C capacity"),
+            (elec.initial_discharge_cap, "Initial discharge capacity"),
         ]:
             if c_field is not None:
                 if c_field < 0.0:
                     messages.append(LabValidationMessage("ERROR", c_name, f"{c_name} cannot be negative ({c_field:.1f} mAh/g)."))
                 elif c_field > 200.0:
                     messages.append(LabValidationMessage("WARNING", c_name, f"{c_name} ({c_field:.1f} mAh/g) exceeds theoretical maximum (~170 mAh/g)."))
+
+        if elec.cycle_life_cycles is not None and elec.cycle_life_cycles < 0:
+            messages.append(LabValidationMessage("ERROR", "cycle_life_cycles", "Cycle count cannot be negative."))
+
+        if elec.voltage_min is not None and elec.voltage_max is not None and elec.voltage_min >= elec.voltage_max:
+            messages.append(LabValidationMessage("ERROR", "voltage_window", f"Minimum voltage ({elec.voltage_min} V) must be lower than maximum voltage ({elec.voltage_max} V)."))
 
         if elec.initial_coulombic_efficiency is not None:
             if elec.initial_coulombic_efficiency < 0.0 or elec.initial_coulombic_efficiency > 100.0:

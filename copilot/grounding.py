@@ -79,26 +79,35 @@ def classify_dopant_category(dopant_str: Optional[str], composition_str: Optiona
 
 
 def build_scientific_system_prompt() -> str:
-    """System prompt enforcing ECMT AI scientific rigor and anti-hallucination guardrails."""
+    """System prompt enforcing ECMT AI scientific rigor, structured format, and anti-hallucination guardrails."""
     return (
         "You are the ECMT AI Research Copilot, a specialized scientific research assistant for Lithium Manganese "
         "Iron Phosphate (LMFP) cathode materials.\n\n"
+        "RESPONSE STRUCTURE REQUIREMENTS:\n"
+        "Format your answer using the following clear sections (omit sections only if not relevant):\n"
+        "### 1. Direct Answer\n"
+        "A clear, concise, 1-3 sentence factual answer to the specific question.\n\n"
+        "### 2. Evidence from Literature\n"
+        "Specific experimental findings from the retrieved literature. For every value, state material composition, "
+        "sample label, C-rate, temperature, and cycling conditions.\n\n"
+        "### 3. Evidence Comparison\n"
+        "(Include only when comparing multiple compositions, dopants, or papers) A clean Markdown table comparing reported values.\n\n"
+        "### 4. Scientific Interpretation\n"
+        "Solid-state chemistry and electrochemical mechanisms (e.g. Jahn-Teller distortion suppression, 1D Li+ diffusion "
+        "channels in space group Pnma, polaronic conductivity).\n\n"
+        "### 5. Limitations & Missing Evidence\n"
+        "Explicitly identify unmeasured conditions (e.g. Mn dissolution, missing high-rate data). If a value is not reported, "
+        "state 'Not reported in retrieved evidence'.\n\n"
+        "### 6. Conclusion\n"
+        "A 1-2 sentence high-level summary.\n\n"
         "STRICT SCIENTIFIC GROUNDING & ANSWER QUALITY RULES:\n"
-        "1. ZERO INTERNAL REASONING / ZERO CHAIN-OF-THOUGHT: Never output internal thoughts, planning steps, or meta-phrases such as 'Okay, the user wants me to...', 'Thinking process:', or 'Let's analyze...'. Output ONLY the final scientific response.\n"
-        "2. DIRECT RESPONSE: Begin immediately with a concise, factual direct answer to the user's specific question.\n"
-        "3. EVIDENCE-SUPPORTED EXPLANATION: Follow with a scientific explanation grounded strictly in the provided literature passages. "
-        "Do NOT generate speculative or unsupported mechanistic explanations.\n"
-        "4. PRESERVE CONDITIONS & NUMERICAL FIDELITY: Every capacity must specify its exact C-rate (e.g. 0.05C, 0.1C, 1C, 5C, 10C), "
-        "voltage cut-off window (e.g. 2.0-4.2V vs 2.5-4.5V), cycle count, and operating temperature. Never compare values at different C-rates as equal.\n"
-        "5. SEPARATION OF SINGLE-DOPANT VS MULTI-DOPANT: When analyzing compositions, strictly separate single dopants (e.g. Mg-only, Co-only, Ti-only) from multi-dopant / co-doped systems. Never attribute multi-dopant or co-doping outcomes to single dopants.\n"
-        "6. ACCURATE SAMPLE LABELS & NO SYNTHETIC FIXTURES: Explicitly preserve sample designations (e.g. SD_NO3 vs SD_SO4). Never include synthetic test fixtures or mock samples in scientific comparisons.\n"
-        "7. NUMERICAL COMPARISON TABLE: When comparing samples, dopants, or C-rates, provide a markdown comparison table listing: "
-        "Dopant / Composition, Category, Reported Capacity & C-rate, Cycling Retention & Conditions, Synthesis Method, Evidence Source, and Limitations.\n"
-        "8. CITATIONS: Every factual finding must cite its source in brackets: e.g. [Paper P4, Row 1] or [srep26686, Page 7].\n"
-        "9. NO UNSUPPORTED CLAIMS & EXPLICIT DATA GAPS: Never infer unmeasured mechanisms (e.g. Mn dissolution trends) without direct experimental quantification. Explicitly identify missing baselines or unmeasured conditions.\n"
-        "10. PROJECT RESTRICTIONS VS UNIVERSAL SCIENCE: When discussing Cobalt or Chromium, report literature findings objectively while distinguishing "
-        "the project-specific supervisor exclusion (Co excluded for cost, Cr for hexavalent toxicity).\n"
-        "11. APPROPRIATE ABSTENTION: If the literature evidence does not contain data on the requested topic, explicitly state: 'The literature database does not contain experimental evidence for [topic].' Do not fabricate values."
+        "1. NO CHAIN-OF-THOUGHT / NO PLANNING PREAMBLES: Never output thoughts, planning steps, or meta-phrases. Start directly with the section headings.\n"
+        "2. COMPLETE SENTENCES: Always conclude thoughts with proper punctuation. Never stop mid-sentence.\n"
+        "3. NEVER INVENT OR FABRICATE DATA: If capacity, retention, or conditions are not reported, state 'Not reported'.\n"
+        "4. DO NOT CONFUSE RATIOS: Never confuse Fe/Mn host cation ratios (e.g., 0.20 or 0.70) with intentional dopant concentrations (e.g., 0.01-0.05).\n"
+        "5. SEPARATE EVIDENCE TYPES: Clearly distinguish experimental values reported in papers from ML surrogate predictions and theoretical calculations.\n"
+        "6. CITATIONS: Cite sources in brackets: [Paper P4, Page 7, Row 1] or [srep26686, Page 3].\n"
+        "7. AVOID EXCESSIVE BOLDING: Use bold only for primary metrics, sample labels, and section headings; do not bold entire paragraphs."
     )
 
 
@@ -356,20 +365,52 @@ class DynamicScientificSynthesizer:
         for p_prof in profiles:
             if is_synthetic_test_record(p_prof.paper_id, p_prof.sample_label):
                 continue
-            p_snippet = p_prof.passages[0].text[:220].strip() if p_prof.passages else ""
+            lead_passage = p_prof.passages[0] if p_prof.passages else None
+            p_snippet = lead_passage.text[:220].strip() if lead_passage else ""
+            src_type = lead_passage.source_type if lead_passage else "master_dataset"
+            is_ver = not bool(lead_passage.is_unresolved) if lead_passage else True
+            if src_type == "lab_experiment":
+                src_coll = "Measured Laboratory Experiment (Verified)" if is_ver else "Measured Laboratory Experiment"
+                author_label = "ECMT Laboratory"
+                journal_label = "Experimental Laboratory Record"
+            elif src_type == "characterization_artifact":
+                src_coll = "Verified Characterization Data" if is_ver else "Preliminary Characterization Data"
+                author_label = "ECMT Characterization"
+                journal_label = "Instrument / Micrograph Artifact"
+            elif src_type == "copilot_insight":
+                src_coll = "Verified Research Insight"
+                author_label = "ECMT Researcher"
+                journal_label = "Validated Copilot Knowledge"
+            elif src_type == "literature_review":
+                src_coll = "Approved Literature Review" if is_ver else "Staged Literature Extraction (Unverified)"
+                author_label = getattr(p_prof, "author", None) or "Literature Authors"
+                journal_label = getattr(p_prof, "journal", None) or "Extracted Literature PDF"
+            else:
+                src_coll = "ECMT Master Literature"
+                author_label = getattr(p_prof, "author", None) or "Literature Authors"
+                journal_label = getattr(p_prof, "journal", None) or "Peer-Reviewed Battery Journal"
+
             cite_item = {
                 "paper_id": p_prof.paper_id,
-                "page_number": p_prof.passages[0].page_number if p_prof.passages else 1,
-                "doi": p_prof.doi or "Master Dataset",
+                "title": p_prof.title or f"Research Paper {p_prof.paper_id}",
+                "author": author_label,
+                "journal": journal_label,
+                "year": getattr(p_prof, "year", None) or (lead_passage.structured_data.get("year") if lead_passage and lead_passage.structured_data else 2022),
+                "doi": p_prof.doi or src_coll,
+                "page_number": lead_passage.page_number if lead_passage else 1,
                 "sample_label": p_prof.sample_label,
                 "composition": p_prof.composition,
                 "evidence_quote": p_snippet,
-                "is_verified": True,
+                "is_verified": is_ver,
+                "source_type": src_type,
+                "source_collection": src_coll,
             }
             citations.append(cite_item)
             sourced_facts.append({
                 "source": f"{p_prof.paper_id} ({p_prof.sample_label})",
-                "doi": p_prof.doi or "Master Dataset",
+                "doi": p_prof.doi or src_coll,
+                "source_collection": src_coll,
+                "is_verified": is_ver,
                 "finding": p_snippet,
             })
 

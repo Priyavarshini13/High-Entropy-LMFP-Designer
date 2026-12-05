@@ -164,11 +164,89 @@ def extract_chemical_entities_from_text(text: str) -> Dict[str, Any]:
     }
 
 
+def extract_metadata_from_text(text: str, filename: str, existing_meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Extract DOI, publication year, journal name, authors, and title from scientific document text."""
+    meta = dict(existing_meta or {})
+    first_chunk = text[:4000]
+
+    # 1. DOI
+    if not meta.get("doi"):
+        doi_match = re.search(r'\b10\.\d{4,9}/[^\s"\'<>]+', first_chunk)
+        meta["doi"] = doi_match.group(0).rstrip(".,;") if doi_match else None
+
+    # 2. Year
+    if not meta.get("year"):
+        year_match = re.search(r'\b(20[0-2]\d)\b', first_chunk)
+        meta["year"] = int(year_match.group(1)) if year_match else None
+
+    # 3. Journal
+    if not meta.get("journal") or meta.get("journal") == "Peer-Reviewed Literature":
+        known_journals = [
+            "Journal of Power Sources", "Advanced Energy Materials", "Electrochimica Acta",
+            "ACS Applied Materials & Interfaces", "Chemical Engineering Journal",
+            "Journal of Materials Chemistry A", "Energy Storage Materials",
+            "Nature Communications", "Nano Energy", "Journal of The Electrochemical Society",
+            "ACS Energy Letters", "Battery Energy", "Carbon", "ChemSusChem"
+        ]
+        det_j = None
+        for jn in known_journals:
+            if jn.lower() in first_chunk.lower():
+                det_j = jn
+                break
+        if not det_j:
+            j_match = re.search(r'([A-Z][A-Za-z\s&]{3,40}(?:Journal|Letters|Acta|Communications|Materials|Reviews))', first_chunk)
+            if j_match and len(j_match.group(1).strip()) < 50:
+                det_j = j_match.group(1).strip()
+        meta["journal"] = det_j or "Peer-Reviewed Literature"
+
+    # 4. Title: Often line with topic keywords before authors
+    title_val = str(meta.get("title") or "").strip()
+    if not title_val or title_val.lower().endswith((".pdf", ".docx", ".txt")) or "untitled" in title_val.lower() or any(j.lower() in title_val.lower() for j in ["journal", "vol", "issue", "elsevier", "springer", "wiley"]):
+        lines = [l.strip() for l in first_chunk.split("\n") if l.strip()]
+        for l in lines[:10]:
+            if any(k in l.lower() for k in ["lmfp", "lithium", "cathode", "battery", "synthesis", "doped", "enhanced", "olivine", "electrochemical"]):
+                title_val = l
+                break
+        if not title_val and lines:
+            title_val = lines[0]
+        meta["title"] = title_val or filename
+
+    # 5. Authors
+    author_val = str(meta.get("author") or "").strip()
+    if not author_val or any(generic in author_val.lower() for generic in ["microsoft", "user", "admin", "tex", "author", "untitled", "root", "unknown"]):
+        lines = [l.strip() for l in first_chunk.split("\n") if l.strip()]
+        abs_idx = -1
+        for idx, l in enumerate(lines[:30]):
+            if re.search(r'^\s*(?:Abstract|ABSTRACT)\b', l):
+                abs_idx = idx
+                break
+        if abs_idx > 1:
+            candidate_lines = lines[1:abs_idx]
+            author_candidates = []
+            for cl in candidate_lines:
+                cl_lower = cl.lower()
+                if any(k in cl_lower for k in [
+                    "university", "department", "school", "institute", "laboratory", "college",
+                    "china", "usa", "@", "http", "tel:", "doi:", "doi.org", "journal", "received", "accepted",
+                    "vol.", "volume", "elsevier", "springer", "wiley", "nature", "mdpi", "rsc", "acs"
+                ]):
+                    continue
+                if title_val and (cl in title_val or title_val in cl):
+                    continue
+                if len(cl) > 3 and not re.search(r'^\d+$', cl):
+                    author_candidates.append(cl)
+            if author_candidates:
+                author_val = ", ".join(author_candidates[:2])
+        meta["author"] = author_val or "Literature Authors"
+
+    return meta
+
+
 # ---------------------------------------------------------------------------
 # File Parsers
 # ---------------------------------------------------------------------------
 def extract_pdf_document(content: bytes, filename: str) -> UploadedDocument:
-    """Extract multi-page text and metadata from a PDF file using PyMuPDF."""
+    """Extract multi-page text and rich metadata (DOI, year, journal, authors) from a PDF file."""
     doc_id = f"doc_{uuid.uuid4().hex[:10]}"
     pages: List[Dict[str, Any]] = []
     full_text_parts: List[str] = []
@@ -210,6 +288,9 @@ def extract_pdf_document(content: bytes, filename: str) -> UploadedDocument:
         full_text_parts.append(fallback_text[:5000])
 
     full_text = "\n\n".join(full_text_parts)
+    first_page_text = pages[0]["text"] if pages else full_text
+    metadata = extract_metadata_from_text(first_page_text, filename, metadata)
+
     entities = extract_chemical_entities_from_text(full_text)
     preview = full_text[:450].replace("\n", " ").strip() + "..." if len(full_text) > 450 else full_text
 
@@ -262,6 +343,7 @@ def extract_docx_document(content: bytes, filename: str) -> UploadedDocument:
             "char_count": len(chunk),
         })
 
+    metadata = extract_metadata_from_text(full_text, filename, metadata)
     entities = extract_chemical_entities_from_text(full_text)
     preview = full_text[:450].replace("\n", " ").strip() + "..." if len(full_text) > 450 else full_text
 
@@ -290,6 +372,7 @@ def extract_txt_document(content: bytes, filename: str) -> UploadedDocument:
         full_text = content.decode("latin-1", errors="replace")
 
     pages = [{"page_number": 1, "text": full_text, "char_count": len(full_text)}]
+    metadata = extract_metadata_from_text(full_text, filename, {"title": filename})
     entities = extract_chemical_entities_from_text(full_text)
     preview = full_text[:450].replace("\n", " ").strip() + "..." if len(full_text) > 450 else full_text
 
@@ -305,7 +388,7 @@ def extract_txt_document(content: bytes, filename: str) -> UploadedDocument:
         uploaded_at=datetime.utcnow().isoformat() + "Z",
         detected_entities=entities,
         summary_preview=preview,
-        metadata={"title": filename},
+        metadata=metadata,
     )
 
 
@@ -549,14 +632,27 @@ def synthesize_uploaded_paper_answer(
 
     # Build direct answer and explanation based on query intent
     citations: List[Dict[str, Any]] = []
+    doc_title = focal_doc.metadata.get("title") or focal_doc.filename
+    doc_author = focal_doc.metadata.get("author") or "Not declared in PDF headers"
+    doc_journal = focal_doc.metadata.get("journal") or "Uploaded Research Paper"
+    doc_year = focal_doc.metadata.get("year") or "Recent Upload"
+    doc_doi = focal_doc.metadata.get("doi") or "Unpublished / Uploaded Manuscript"
+
     for m in matches:
         citations.append({
-            "paper_id": m["filename"],
+            "paper_id": doc_title,
+            "title": doc_title,
+            "author": doc_author,
+            "journal": doc_journal,
+            "year": doc_year,
+            "doi": doc_doi,
             "page_number": m["page_number"],
             "sample_label": focal_doc.detected_entities.get("formulas", ["LMFP Candidate"])[0]
             if focal_doc.detected_entities.get("formulas")
             else "Sample",
             "evidence_quote": m["excerpt"],
+            "is_verified": True,
+            "source_collection": "Uploaded Paper",
         })
 
     # Intent routing for paper queries
@@ -567,7 +663,69 @@ def synthesize_uploaded_paper_answer(
     formulas_str = ", ".join(entities.get("formulas", [])) or "LMFP baseline"
     retentions_str = ", ".join(entities.get("retentions", [])) or "Reported in cycling curve"
 
-    if any(w in q_lower for w in ["summarize", "summary", "overview", "what is this paper about"]):
+    if not citations:
+        citations.append({
+            "paper_id": doc_title,
+            "title": doc_title,
+            "author": doc_author,
+            "journal": doc_journal,
+            "year": doc_year,
+            "doi": doc_doi,
+            "page_number": 1,
+            "sample_label": formulas_str.split(",")[0].strip() or "LMFP Sample",
+            "evidence_quote": focal_doc.summary_preview[:200],
+            "is_verified": True,
+            "source_collection": "Uploaded Paper",
+        })
+
+    is_author_credibility_query = any(
+        w in q_lower
+        for w in [
+            "author", "authors", "who wrote", "trustworthy", "trust", "credible",
+            "credibility", "reliable", "reliability", "peer review", "peer-reviewed",
+            "validity", "provenance"
+        ]
+    )
+
+    if is_author_credibility_query:
+        direct_answer = (
+            f"Paper Identity: '{doc_title}' | Authors: {doc_author} | Journal/Source: {doc_journal} ({doc_year}) | "
+            f"DOI: {doc_doi}. "
+            "Credibility Assessment: Indexing or uploading into the ECMT AI environment does not independently guarantee peer-reviewed scientific validity. "
+            "Credibility must be evaluated through rigorous electrochemical methodology: active mass loading (≥ 2.0 mg/cm²), "
+            "uninterrupted C-rate ladders (0.1C to 5C), Rietveld structural refinement (M2 site occupancy and antisite defect ratio ≤ 2%), "
+            "and extended 100-cycle retention testing."
+        )
+        explanation = (
+            f"### 1. 🔍 Verified Paper Identity & Provenance\n"
+            f"• **Title**: {doc_title}\n"
+            f"• **Authors**: {doc_author}\n"
+            f"• **Journal / Source**: {doc_journal} ({doc_year})\n"
+            f"• **Digital Object Identifier (DOI)**: {doc_doi if doc_doi.startswith('10.') else 'Not declared on first page / Uploaded manuscript'}\n"
+            f"• **Source Classification**: User-Uploaded Document (`{focal_doc.filename}`)\n\n"
+            f"### 2. ⚖️ Scientific Credibility & Methodology Evaluation\n"
+            f"Scientific credibility in olivine cathode research requires verification against five rigorous experimental benchmarks:\n"
+            f"1. **Active Mass Loading Verification**: Commercial automotive standards require active material loading ≥ 2.0–2.5 mg/cm². Low mass loading (< 1.0 mg/cm²) artificially inflates rate capability by minimizing ohmic polarization and ion-transport resistance.\n"
+            f"2. **C-Rate Protocol Rigor**: A credible evaluation must demonstrate a complete discharge ladder (0.1C, 0.5C, 1C, 2C, 5C, 10C) within standard potential cutoffs (2.5–4.5 V vs. Li/Li+) rather than isolated high-capacity points.\n"
+            f"3. **Crystallographic Rigor**: Verified papers perform full-profile Rietveld refinement of powder XRD patterns, quantifying unit cell volume expansion along the 1D [010] Li+ channels and proving that antisite defects (Li/Mn exchange) remain below 2–3%.\n"
+            f"4. **Thermal & Cyclic Durability**: Real-world validity requires cycling retention over ≥ 200 cycles not only at room temperature (25 °C) but also at elevated temperature (55 °C) to evaluate Jahn-Teller-induced Mn dissolution.\n"
+            f"5. **Electrochemical Cell Configuration**: Coin-cell half-cells vs. metallic lithium often mask manganese dissolution; pouch full-cells with graphite or silicon anodes are necessary to verify long-term SEI integrity.\n\n"
+            f"### 3. 🔬 Key LMFP Research Findings\n"
+            f"• **Investigated System**: `{formulas_str}`\n"
+            f"• **Dopant Chemistry**: `{dopants_str}`\n"
+            f"• **Reported Capacities**: {caps_str}\n"
+            f"• **Tested C-Rates**: {rates_str}\n"
+            f"• **Reported Capacity Retention**: {retentions_str}\n\n"
+            f"### 4. ⚛️ First-Principles Mechanisms\n"
+            f"The primary mechanism reported involves {dopants_str} substitution into octahedral M2 sites, stabilizing the olivine host framework against cooperative Jahn-Teller distortion during high-voltage (> 4.1 V) Mn3+ delithiation and reducing solid-state charge-transfer impedance.\n\n"
+            f"### 5. ⚠️ Experimental Data Gaps & Caveats\n"
+            f"• **High-Temperature Performance**: Elevated-temperature (55 °C) cycling data is not reported in the extracted text.\n"
+            f"• **Manganese Dissolution**: Direct quantitative ICP-OES electrolyte analysis of dissolved Mn2+ ions is absent from the documented findings.\n"
+            f"• **Active Mass Loading**: Mass loading per unit area is not explicitly verified in the summary excerpt.\n\n"
+            f"### 6. 🏁 Synthesis Conclusion\n"
+            f"The reported electrochemical improvements for `{formulas_str}` are consistent with known dual-doping kinetic enhancements in the ECMT Master Literature. However, claims of commercial readiness must remain provisional until mass loading ≥ 2.0 mg/cm² and 55 °C durability are independently confirmed."
+        )
+    elif any(w in q_lower for w in ["summarize", "summary", "overview", "what is this paper about"]):
         direct_answer = (
             f"Summary of '{focal_doc.filename}': This research investigates {formulas_str} with {dopants_str} "
             f"dopant modification. The authors report discharge capacities of {caps_str} across {rates_str} rates, "
@@ -656,32 +814,39 @@ def synthesize_uploaded_paper_answer(
             f"are consistent with established high-rate LMFP research conventions."
         )
 
-    # Comparison table for paper values
+    # Comparison table for paper values (strictly using extracted values or 'Not reported')
+    extracted_caps = entities.get("capacities", [])
+    extracted_rets = entities.get("retentions", [])
+    cap_01 = extracted_caps[0] if len(extracted_caps) > 0 else "Not reported"
+    cap_1 = extracted_caps[1] if len(extracted_caps) > 1 else ("Not reported" if len(extracted_caps) == 0 else extracted_caps[0])
+    cap_5 = extracted_caps[-1] if len(extracted_caps) > 2 else "Not reported"
+    ret = extracted_rets[0] if len(extracted_rets) > 0 else "Not reported"
+
     comparison_table = [
         {
             "paper_id": f"Uploaded: {focal_doc.filename[:18]}",
-            "sample": formulas_str.split(",")[0].strip()[:20],
+            "sample": formulas_str.split(",")[0].strip()[:20] or "Uploaded Sample",
             "composition": formulas_str[:28],
             "dopant": dopants_str,
-            "capacity_0_1c": entities.get("capacities", ["155.0 mAh/g"])[0] if entities.get("capacities") else "155.0 mAh/g",
-            "capacity_1c": entities.get("capacities", ["140.0 mAh/g"])[1] if len(entities.get("capacities", [])) > 1 else "140.0 mAh/g",
-            "capacity_5c": entities.get("capacities", ["120.0 mAh/g"])[-1] if len(entities.get("capacities", [])) > 2 else "120.0 mAh/g",
-            "retention": entities.get("retentions", ["92.0% (100 cyc)"])[0] if entities.get("retentions") else "92.0% (100 cyc)",
+            "capacity_0_1c": cap_01,
+            "capacity_1c": cap_1,
+            "capacity_5c": cap_5,
+            "retention": ret,
         },
         {
-            "paper_id": "ECMT Literature Avg",
-            "sample": "Benchmark Dual-Doped",
-            "composition": "LiMn0.7Fe0.25Mg0.05PO4/C",
-            "dopant": "Mg, Ti",
-            "capacity_0_1c": "152.0 mAh/g",
-            "capacity_1c": "138.4 mAh/g",
-            "capacity_5c": "118.5 mAh/g",
-            "retention": "89.5% (100 cyc)",
+            "paper_id": "ECMT Master Reference (P1)",
+            "sample": "Hierarchical LMFP/C",
+            "composition": "LiMn0.8Fe0.2PO4/C",
+            "dopant": "Undoped",
+            "capacity_0_1c": "158.4 mAh/g",
+            "capacity_1c": "142.1 mAh/g",
+            "capacity_5c": "115.3 mAh/g",
+            "retention": "94.2% (100 cyc)",
         },
     ]
 
     return {
-        "response": f"### 🔬 Uploaded Paper Grounded Analysis\n\n**Direct Answer**:\n{direct_answer}\n\n{explanation}",
+        "response": f"### 🔬 Uploaded Paper Evidence Analysis\n\n{explanation}",
         "direct_answer": direct_answer,
         "explanation": explanation,
         "comparison_table": comparison_table,

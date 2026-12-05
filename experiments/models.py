@@ -73,10 +73,12 @@ class ActualCharacterizationData:
 @dataclass
 class ActualElectrochemicalData:
     cap_0_02c: Optional[float] = None
+    cap_0_05c: Optional[float] = None
     cap_0_1c: Optional[float] = None
     cap_1c: Optional[float] = None
     cap_2c: Optional[float] = None
     cap_4c: Optional[float] = None
+    cap_5c: Optional[float] = None
     voltage_min: Optional[float] = None
     voltage_max: Optional[float] = None
     initial_discharge_cap: Optional[float] = None
@@ -123,6 +125,13 @@ class LabExperiment:
     electrochemical_data: Optional[ActualElectrochemicalData] = None
     # Characterization Images & Micrographs (XRD, SEM, TEM, Electrode photos)
     characterization_images: List[Dict[str, Any]] = field(default_factory=list)
+    # Non-image characterization files (XRD .csv/.xy/.pdf, EIS .txt/.json, cycling logs)
+    characterization_files: List[Dict[str, Any]] = field(default_factory=list)
+    # Optional human-readable experiment name
+    experiment_name: str = ""
+    # Continuous Learning verification & prediction linkage
+    verified_for_ml: bool = False
+    prediction_log_id: Optional[str] = None
 
     def update_status_automatically(self):
         """Update experiment status based on recorded data completeness."""
@@ -144,6 +153,7 @@ class LabExperiment:
     def to_dict(self) -> Dict[str, Any]:
         d = {
             "experiment_id": self.experiment_id,
+            "experiment_name": self.experiment_name or "",
             "sample_id": self.sample_id,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -163,6 +173,9 @@ class LabExperiment:
             "characterization_data": self.characterization_data.to_dict() if self.characterization_data else None,
             "electrochemical_data": self.electrochemical_data.to_dict() if self.electrochemical_data else None,
             "characterization_images": self.characterization_images or [],
+            "characterization_files": self.characterization_files or [],
+            "verified_for_ml": bool(self.verified_for_ml),
+            "prediction_log_id": self.prediction_log_id,
         }
         return d
 
@@ -190,6 +203,7 @@ class LabExperiment:
 
         return cls(
             experiment_id=data["experiment_id"],
+            experiment_name=data.get("experiment_name", ""),
             sample_id=data.get("sample_id", f"SMP-{data['experiment_id']}"),
             created_at=data.get("created_at", datetime.now().isoformat()),
             updated_at=data.get("updated_at", datetime.now().isoformat()),
@@ -209,4 +223,7 @@ class LabExperiment:
             characterization_data=ActualCharacterizationData.from_dict(data.get("characterization_data")),
             electrochemical_data=ActualElectrochemicalData.from_dict(data.get("electrochemical_data")),
             characterization_images=data.get("characterization_images", []),
+            characterization_files=data.get("characterization_files", []),
+            verified_for_ml=bool(data.get("verified_for_ml", False)),
+            prediction_log_id=data.get("prediction_log_id"),
         )

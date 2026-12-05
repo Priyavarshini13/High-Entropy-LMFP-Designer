@@ -72,7 +72,9 @@ def generate_comparison_matrix(
     # 1. Theoretical / Calculated Capacity Metric (0.1C)
     calc_cap = cap_metrics.formula_calculated_capacity_metric if cap_metrics else None
     lit_cap_01c = best_lit.cap_0_1c if best_lit else None
-    exp_cap_01c = exp_elec.cap_0_1c if exp_elec else None
+    exp_cap_01c = None
+    if exp_elec:
+        exp_cap_01c = exp_elec.cap_0_1c if exp_elec.cap_0_1c is not None else exp_elec.initial_discharge_cap
 
     rows.append(ComparisonRow(
         property_name="0.1C Capacity",
@@ -107,6 +109,23 @@ def generate_comparison_matrix(
         notes="High-rate capacity at 1.0C rate."
     ))
 
+    # 2b. 5C Rate Capacity (explicit 5C only; never substitute 4C)
+    lit_cap_5c = getattr(best_lit, "cap_5c", None) if best_lit else None
+    exp_cap_5c = exp_elec.cap_5c if exp_elec else None
+    rows.append(ComparisonRow(
+        property_name="5C Fast-Rate Capacity",
+        unit="mAh/g",
+        calculated_val=None,
+        calculated_label="CALCULATED",
+        literature_val=round(lit_cap_5c, 1) if lit_cap_5c is not None else None,
+        literature_label="LITERATURE_REPORTED",
+        experimental_val=round(exp_cap_5c, 1) if exp_cap_5c is not None else None,
+        experimental_label="EXPERIMENTAL",
+        residual_vs_calculated=None,
+        residual_vs_literature=_calc_res(exp_cap_5c, lit_cap_5c),
+        notes="Fast-rate capacity strictly at 5.0C rate (never substituted with 4C)."
+    ))
+
     # 3. Initial Coulombic Efficiency (ICE)
     lit_ice = best_lit.ice_pct if best_lit else None
     exp_ice = exp_elec.initial_coulombic_efficiency if exp_elec else None
@@ -127,7 +146,9 @@ def generate_comparison_matrix(
 
     # 4. Capacity Retention (25°C)
     lit_ret_25 = best_lit.retention_pct if best_lit else None
-    exp_ret_25 = exp_elec.retention_25c_pct if exp_elec else (exp_elec.capacity_retention_pct if exp_elec else None)
+    exp_ret_25 = None
+    if exp_elec:
+        exp_ret_25 = exp_elec.retention_25c_pct if exp_elec.retention_25c_pct is not None else exp_elec.capacity_retention_pct
 
     rows.append(ComparisonRow(
         property_name="25°C Cycling Retention",

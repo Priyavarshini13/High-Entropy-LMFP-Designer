@@ -44,5 +44,8 @@ cloudflared.exe
 .edge_temp/
 data/backups/
 data/uploads/
+data/ml_registry.db
+models/ml/versions/
 data/supabase_inspection_report.json
 frontend/node_modules/
+node_modules/

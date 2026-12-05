@@ -76,22 +76,14 @@ def extract_features_from_dict(
     cap_res = calculate_capacity_metrics(1.0, molar_mass)
     feat['Theoretical_Capacity'] = float(cap_res.formula_calculated_capacity_metric)
     
-    feat['Carbon_wt_percent'] = float(carbon_wt or 0.0)
-    feat['Calcination_Temp_1_C'] = float(calc_temp or 700.0)
-    feat['Calcination_Time_1_h'] = float(calc_time or 8.0)
-    feat['Calcination_Temp_Missing'] = int(
-        calc_temp is None or pd.isna(calc_temp)
-    )
-    feat['Calcination_Time_Missing'] = int(
-        calc_time is None or pd.isna(calc_time)
-    )
-    feat['Calcination_Temp_Missing'] = int(
-        calc_temp is None or pd.isna(calc_temp)
-    )
-    feat['Calcination_Time_Missing'] = int(
-        calc_time is None or pd.isna(calc_time)
-    )
-    
+    feat['Carbon_wt_percent'] = 0.0 if carbon_wt is None else float(carbon_wt)
+    temp_is_missing = calc_temp is None or bool(pd.isna(calc_temp))
+    time_is_missing = calc_time is None or bool(pd.isna(calc_time))
+    feat['Calcination_Temp_1_C'] = 700.0 if temp_is_missing else float(calc_temp)
+    feat['Calcination_Time_1_h'] = 8.0 if time_is_missing else float(calc_time)
+    feat['Calcination_Temp_Missing'] = int(temp_is_missing)
+    feat['Calcination_Time_Missing'] = int(time_is_missing)
+
     return pd.DataFrame([feat])[get_feature_names()]
 
 def safe_num(val, default=0.0) -> float:
@@ -134,9 +126,21 @@ def extract_features_from_dataframe(df: pd.DataFrame) -> Tuple[pd.DataFrame, np.
         top_dopant_ratios = {f"dopant_{el}": 0.0 for el in TOP_DOPANT_ELEMENTS}
         d_elem = str(row.get('Dopant_Element', ''))
         d_ratio = safe_num(row.get('Dopant_Molar_Ratio'), 0.0)
-        
+
+        # Allow explicit per-element `dopant_<El>` columns (used by merged lab records)
+        has_explicit_dopants = any(
+            safe_num(row.get(f"dopant_{el}"), 0.0) > 0.0 for el in TOP_DOPANT_ELEMENTS
+        )
         dop_list = []
-        if d_elem and d_elem not in ('None/Undoped', 'nan', 'Unspecified'):
+        if has_explicit_dopants and (not d_elem or d_elem in ('None/Undoped', 'nan', 'Unspecified')):
+            for el in TOP_DOPANT_ELEMENTS:
+                val = safe_num(row.get(f"dopant_{el}"), 0.0)
+                if val > 0.0:
+                    top_dopant_ratios[f"dopant_{el}"] = val
+                    dop_list.append({"symbol": el, "fraction": val})
+            if dop_list:
+                d_cnt = float(len(dop_list))
+        elif d_elem and d_elem not in ('None/Undoped', 'nan', 'Unspecified'):
             parts = [x.strip() for x in d_elem.split(';')]
             sub_frac = d_ratio / max(1, len(parts))
             for p in parts:

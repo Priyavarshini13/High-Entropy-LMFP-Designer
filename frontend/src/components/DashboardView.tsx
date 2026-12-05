@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, type CopilotResponse, type DashboardData, type UploadedCopilotDoc } from "../api";
 import { copyToClipboard, formatAnswerForClipboard } from "../utils/clipboard";
+import { AuthenticatedImage } from "./AuthenticatedImage";
 import {
   getChatSessions,
   getChatSession,
@@ -907,8 +908,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   Surrogate ML Models
                 </span>
                 <strong style={{ fontSize: "15px", color: "#10b981" }}>
-                  {dashboardStats.ml_pipeline?.available_models?.length || "4"} active models
+                  {dashboardStats.ml_pipeline?.trained_models_count ??
+                    dashboardStats.ml_pipeline?.available_models?.filter((m: any) => m.status === "trained").length ??
+                    4}{" "}
+                  active targets
                 </strong>
+                {dashboardStats.ml_pipeline?.active_version_id && (
+                  <span style={{ fontSize: "10px", color: "var(--text-muted)", display: "block", marginTop: "2px" }}>
+                    {dashboardStats.ml_pipeline.active_version_id}
+                    {dashboardStats.ml_pipeline?.continuous_learning
+                      ? ` · ${dashboardStats.ml_pipeline.continuous_learning.new_eligible_records}/${dashboardStats.ml_pipeline.continuous_learning.threshold_records} queued`
+                      : ""}
+                  </span>
+                )}
               </div>
               <div style={{ width: "1px", height: "20px", background: "var(--border)" }} />
               <div style={{ textAlign: "center" }}>
@@ -1010,7 +1022,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               ✕
             </button>
-            <img
+            <AuthenticatedImage
               src={enlargedImageUrl}
               alt="Characterization Micrograph"
               style={{
@@ -1170,7 +1182,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       onClick={() => setEnlargedImageUrl(m.attached_image_url || null)}
                       title="Click to enlarge image"
                     >
-                      <img
+                      <AuthenticatedImage
                         src={m.attached_image_url}
                         alt={m.attached_image_name || "Characterization micrograph"}
                         style={{ width: "100%", maxHeight: "180px", objectFit: "cover", display: "block" }}

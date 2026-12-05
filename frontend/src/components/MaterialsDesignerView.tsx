@@ -229,8 +229,10 @@ export const MaterialsDesignerView: React.FC<MaterialsDesignerViewProps> = ({
                 fontFamily: "monospace",
                 fontWeight: 600,
                 borderRadius: "8px",
-                border: "1px solid var(--border)",
-                background: "var(--bg-card)",
+                border: "1.5px solid var(--border-strong, #cbd5e1)",
+                background: "var(--bg-card, #ffffff)",
+                color: "var(--text-main, #0f172a)",
+                caretColor: "var(--primary, #2563eb)",
               }}
             />
           </div>
@@ -429,7 +431,14 @@ export const MaterialsDesignerView: React.FC<MaterialsDesignerViewProps> = ({
                       <select
                         value={d.oxidation_state}
                         onChange={(e) => handleUpdateDopantOxState(idx, parseInt(e.target.value))}
-                        style={{ padding: "2px 6px", fontSize: "11px", borderRadius: "4px" }}
+                        style={{
+                          padding: "3px 8px",
+                          fontSize: "11.5px",
+                          borderRadius: "6px",
+                          border: "1px solid var(--border-strong, #cbd5e1)",
+                          background: "var(--bg-card, #ffffff)",
+                          color: "var(--text-main, #0f172a)",
+                        }}
                       >
                         {elem?.allowed_oxidation_states.map((ox) => (
                           <option key={ox} value={ox}>
@@ -451,7 +460,15 @@ export const MaterialsDesignerView: React.FC<MaterialsDesignerViewProps> = ({
                     max="5"
                     value={carbonWt}
                     onChange={(e) => setCarbonWt(parseFloat(e.target.value) || 0)}
-                    style={{ width: "60px", padding: "2px 4px", fontSize: "11px", borderRadius: "4px" }}
+                    style={{
+                      width: "65px",
+                      padding: "3px 6px",
+                      fontSize: "11.5px",
+                      borderRadius: "6px",
+                      border: "1px solid var(--border-strong, #cbd5e1)",
+                      background: "var(--bg-card, #ffffff)",
+                      color: "var(--text-main, #0f172a)",
+                    }}
                   />
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -463,7 +480,15 @@ export const MaterialsDesignerView: React.FC<MaterialsDesignerViewProps> = ({
                     max="2"
                     value={cntWt}
                     onChange={(e) => setCntWt(parseFloat(e.target.value) || 0)}
-                    style={{ width: "60px", padding: "2px 4px", fontSize: "11px", borderRadius: "4px" }}
+                    style={{
+                      width: "65px",
+                      padding: "3px 6px",
+                      fontSize: "11.5px",
+                      borderRadius: "6px",
+                      border: "1px solid var(--border-strong, #cbd5e1)",
+                      background: "var(--bg-card, #ffffff)",
+                      color: "var(--text-main, #0f172a)",
+                    }}
                   />
                 </div>
               </div>

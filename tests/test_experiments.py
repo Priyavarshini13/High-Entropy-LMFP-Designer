@@ -310,3 +310,221 @@ def test_postgresql_backend_detection_and_mock(monkeypatch, mocker=None):
     assert info["mode"] == "CLOUD_MODE"
     assert info["engine"] == "PostgreSQL / Supabase"
 
+
+def test_phase1_experiment_api_create_edit_validation_attachments_and_compare(monkeypatch, tmp_path):
+    """End-to-end Phase 1 test: create, validate, attach image/file, retrieve private file, edit, and compare."""
+    from fastapi.testclient import TestClient
+    import backend.main as backend_main
+    import backend.cloud_storage as cloud_storage
+    from backend.cloud_storage import LOCAL_UPLOAD_DIR
+
+    # Ensure isolated local SQLite DB & local upload disk (after backend.main loads .env)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(cloud_storage, "SUPABASE_URL", "")
+    monkeypatch.setattr(cloud_storage, "SUPABASE_KEY", "")
+    isolated_db = str(tmp_path / "test_lab_experiments.db")
+    monkeypatch.setenv("LAB_EXPERIMENTS_DB_PATH", isolated_db)
+
+    client = TestClient(backend_main.app)
+
+    # Authenticate via email researcher session
+    login_resp = client.post(
+        "/api/auth/login",
+        json={"account": "phase1_tester@ecmt.ai", "password": "testpassword123", "full_name": "Phase1 Tester", "mode": "register"},
+    )
+    assert login_resp.status_code == 200
+    token = login_resp.json()["session_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Validation error (pH=18 -> 422)
+    bad_resp = client.post(
+        "/api/experiments",
+        headers=headers,
+        json={
+            "experiment_name": "Invalid pH Trial",
+            "sample_id": "SMP-BAD-01",
+            "mn_frac": 0.70,
+            "fe_frac": 0.30,
+            "dopants": [],
+            "synthesis_data": {"reaction_ph": 18.0},
+        },
+    )
+    assert bad_resp.status_code == 422
+
+    # 2. Valid create with experiment_name, multiline notes, detailed fields, and 0.1C capacity
+    create_resp = client.post(
+        "/api/experiments",
+        headers=headers,
+        json={
+            "experiment_name": "Sol-Gel Baseline Verification",
+            "sample_id": "SMP-PH1-01",
+            "operator": "Dr. Tester",
+            "batch_id": "BATCH-PH1",
+            "synthesis_route": "sol-gel",
+            "mn_frac": 0.70,
+            "fe_frac": 0.26,
+            "dopants": [
+                {"symbol": "Mg", "fraction": 0.02, "oxidation_state": 2},
+                {"symbol": "Ti", "fraction": 0.02, "oxidation_state": 4},
+            ],
+            "carbon_wt_pct": 2.5,
+            "notes": "Line 1: Black uniform powder\nLine 2: Good tap density",
+            "status": "ELECTROCHEMICAL_TESTED",
+            "synthesis_data": {
+                "metal_precursors": "MnCO3, FeC2O4, Mg(CH3COO)2",
+                "precursor_mass_g": 12.5,
+                "reaction_ph": 7.4,
+                "calcination_temp_c": 680.0,
+                "calcination_duration_h": 8.0,
+                "calcination_atmosphere": "Ar / 5% H2",
+                "yield_pct": 91.2,
+                "observations": "Line 1: Black uniform powder\nLine 2: Good tap density",
+            },
+            "characterization_data": {
+                "xrd_phase_purity_pct": 98.7,
+                "impurity_phases": "None detected",
+                "sem_morphology": "Spherical secondary clusters",
+                "particle_size_nm": 140.0,
+                "bet_surface_area_m2g": 19.8,
+                "tap_density_gcm3": 1.18,
+            },
+            "electrochemical_data": {
+                "cap_0_1c": 154.6,
+                "cap_1c": 135.2,
+                "initial_coulombic_efficiency": 92.4,
+                "capacity_retention_pct": 94.5,
+                "cycle_life_cycles": 100,
+            },
+        },
+    )
+    assert create_resp.status_code == 200, create_resp.text
+    created_data = create_resp.json()
+    exp_id = created_data["experiment_id"]
+    assert created_data["experiment_name"] == "Sol-Gel Baseline Verification"
+
+    # 3. Verify all persisted fields and 0.1C capacity retrieval
+    get_resp = client.get(f"/api/experiments/{exp_id}", headers=headers)
+    assert get_resp.status_code == 200
+    exp_obj = get_resp.json()
+    assert exp_obj["experiment_name"] == "Sol-Gel Baseline Verification"
+    assert "Line 2: Good tap density" in exp_obj["notes"]
+    assert exp_obj["synthesis_data"]["metal_precursors"] == "MnCO3, FeC2O4, Mg(CH3COO)2"
+    assert exp_obj["synthesis_data"]["reaction_ph"] == 7.4
+    assert exp_obj["characterization_data"]["bet_surface_area_m2g"] == 19.8
+    assert exp_obj["electrochemical_data"]["cap_0_1c"] == 154.6
+    assert exp_obj["electrochemical_data"]["initial_discharge_cap"] == 154.6
+    assert exp_obj["electrochemical_data"]["cap_1c"] == 135.2
+
+    # 4. Attach image & characterization file, then verify strict header-based private retrieval
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00\x00\x04\x00\x01"
+        b"\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    csv_bytes = b"2theta,intensity\n17.2,520\n"
+    img_record = {}
+    file_record = {}
+
+    try:
+        import jwt
+        import time
+
+        img_resp = client.post(
+            "/api/upload/experiment-image",
+            headers=headers,
+            files={"file": ("sem_test.png", png_bytes, "image/png")},
+            data={"experiment_id": exp_id, "image_type": "SEM Micrograph", "notes": "10kX"},
+        )
+        assert img_resp.status_code == 200
+        img_record = img_resp.json()["image_record"]
+        img_url = img_record["url"]
+        assert img_url.startswith("/api/storage/file/")
+
+        # Authorized header-based image preview returns bytes with Cache-Control: private, no-store
+        priv_resp = client.get(img_url, headers=headers)
+        assert priv_resp.status_code == 200
+        assert priv_resp.content == png_bytes
+        assert priv_resp.headers.get("cache-control") == "private, no-store"
+
+        file_resp = client.post(
+            "/api/upload/experiment-file",
+            headers=headers,
+            files={"file": ("xrd_pattern.csv", csv_bytes, "text/csv")},
+            data={"experiment_id": exp_id, "file_category": "XRD Data / Report", "notes": "Cu K-alpha"},
+        )
+        assert file_resp.status_code == 200
+        file_record = file_resp.json()["file_record"]
+        file_url = file_record["url"]
+        assert file_url.startswith("/api/storage/file/")
+
+        # Authorized header-based characterization file download succeeds
+        dl_resp = client.get(file_url, headers=headers)
+        assert dl_resp.status_code == 200
+        assert dl_resp.content == csv_bytes
+        assert dl_resp.headers.get("cache-control") == "private, no-store"
+
+        # Phase 1A security gates: query-string ?token= and anonymous requests must fail with 401
+        legacy_img_url = f"/uploads/experiments/{img_record['filename']}"
+        legacy_file_url = f"/uploads/experiments/files/{file_record['filename']}"
+        for protected_url in (img_url, file_url, legacy_img_url, legacy_file_url):
+            assert client.get(protected_url).status_code == 401
+            assert client.get(f"{protected_url}?token={token}").status_code == 401
+
+        # Expired JWT in Authorization header must return 401
+        jwt_alg = getattr(backend_main, "JWT_ALGORITHM", "HS256")
+        token_payload = jwt.decode(token, backend_main.JWT_SECRET, algorithms=[jwt_alg])
+        expired_payload = dict(token_payload, exp=int(time.time()) - 120)
+        expired_token = jwt.encode(expired_payload, backend_main.JWT_SECRET, algorithm=jwt_alg)
+        assert client.get(img_url, headers={"Authorization": f"Bearer {expired_token}"}).status_code == 401
+        assert client.get(file_url, headers={"Authorization": f"Bearer {expired_token}"}).status_code == 401
+
+        # Non-researcher public_user JWT must return 403
+        public_payload = dict(token_payload, role="public_user", exp=int(time.time()) + 600)
+        public_token = jwt.encode(public_payload, backend_main.JWT_SECRET, algorithm=jwt_alg)
+        assert client.get(img_url, headers={"Authorization": f"Bearer {public_token}"}).status_code == 403
+        assert client.get(file_url, headers={"Authorization": f"Bearer {public_token}"}).status_code == 403
+
+        # 5. Edit existing experiment preserves attachments and updates notes/metrics
+        edit_resp = client.post(
+            "/api/experiments",
+            headers=headers,
+            json={
+                "experiment_id": exp_id,
+                "experiment_name": "Sol-Gel Baseline Verification (Edited)",
+                "sample_id": "SMP-PH1-01",
+                "mn_frac": 0.70,
+                "fe_frac": 0.26,
+                "dopants": [
+                    {"symbol": "Mg", "fraction": 0.02, "oxidation_state": 2},
+                    {"symbol": "Ti", "fraction": 0.02, "oxidation_state": 4},
+                ],
+                "notes": "Updated post-SEM notes",
+                "status": "ELECTROCHEMICAL_TESTED",
+                "electrochemical_data": {"cap_0_1c": 156.0, "capacity_retention_pct": 95.1},
+            },
+        )
+        assert edit_resp.status_code == 200
+        edited = edit_resp.json()["experiment"]
+        assert edited["experiment_name"] == "Sol-Gel Baseline Verification (Edited)"
+        assert edited["notes"] == "Updated post-SEM notes"
+        assert len(edited["characterization_images"]) == 1
+        assert len(edited["characterization_files"]) == 1
+
+        # 6. Triple comparison matrix returns ML predictions AND experimental 0.1C capacity
+        comp_resp = client.post(f"/api/experiments/compare?mn_ratio=0.70&fe_ratio=0.26&experiment_id={exp_id}")
+        assert comp_resp.status_code == 200
+        comp = comp_resp.json()
+        assert comp["actual_experiment"]["measured_discharge_cap"] == 156.0
+        assert comp["target_design"]["ml_predicted_capacity_0_1c"] is not None
+        assert comp["target_design"]["ml_predicted_retention"] is not None
+    finally:
+        # Clean up test files on disk
+        for rec in (img_record, file_record):
+            rel = rec.get("filename")
+            if rel:
+                for sub in ("experiments", "experiments/files"):
+                    p = LOCAL_UPLOAD_DIR / sub / rel
+                    if p.exists():
+                        p.unlink()
+
+

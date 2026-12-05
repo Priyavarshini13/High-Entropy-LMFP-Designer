@@ -133,9 +133,9 @@ class HybridRetriever:
         q_sec_keys = re.findall(r"(?:reference|ref|citation)?\s*\[?(\d{1,3})\]?", clean_query)
         q_sec_keys = [k for k in q_sec_keys if k in {"29", "79"}]
 
-        # Explicit sample mentions
+        # Explicit sample or lab experiment / artifact mentions
         q_explicit_samples = re.findall(
-            r"\b(sd_no3|sd_so4|ref79|ref29|ref_79|ref_29|s1|s2|s3)\b",
+            r"\b(sd_no3|sd_so4|ref79|ref29|ref_79|ref_29|s1|s2|s3|exp-[a-z0-9]+|art-[a-z0-9]+|chat-[a-z0-9]+)\b",
             clean_query,
             re.IGNORECASE,
         )
@@ -204,9 +204,11 @@ class HybridRetriever:
                     e_score += 16.0
                     break
 
-            # Explicit sample match
+            # Explicit sample / experiment ID match
+            exp_id_clean = str(s_data.get("experiment_id") or "").lower()
+            art_id_clean = str(s_data.get("artifact_id") or "").lower()
             for q_s in q_explicit_samples_clean:
-                if q_s in p_label_clean or q_s in p_id_clean:
+                if q_s in p_label_clean or q_s in p_id_clean or (exp_id_clean and q_s == exp_id_clean) or (art_id_clean and q_s == art_id_clean):
                     e_score += 16.0
                     break
 
@@ -283,6 +285,8 @@ class HybridRetriever:
             if e_score > 0:
                 if p.source_type == "entity_graph":
                     e_score += 2.0  # Quality bonus for verified entity
+                elif p.source_type in ("lab_experiment", "characterization_artifact", "copilot_insight"):
+                    e_score += 2.5 if s_data.get("is_verified") else 1.0
                 elif p.source_type == "specification":
                     e_score += 4.0  # Quality bonus for authoritative specification
                 entity_scores[doc_idx] = e_score
@@ -328,10 +332,14 @@ class HybridRetriever:
         if not all_candidate_indices:
             return []
 
-        # Sort ranks for each modality
+        # Sort ranks for each modality (break structured ties by entity+BM25 score, never insertion order)
         bm25_ranked = sorted(bm25_scores.keys(), key=lambda i: bm25_scores[i], reverse=True)
         entity_ranked = sorted(entity_scores.keys(), key=lambda i: entity_scores[i], reverse=True)
-        struct_ranked = sorted(structured_scores.keys(), key=lambda i: structured_scores[i], reverse=True)
+        struct_ranked = sorted(
+            structured_scores.keys(),
+            key=lambda i: (structured_scores[i], entity_scores.get(i, 0.0) + bm25_scores.get(i, 0.0)),
+            reverse=True,
+        )
         lsa_ranked = sorted(lsa_scores.keys(), key=lambda i: lsa_scores[i], reverse=True)
 
         bm25_rank_map = {idx: rank for rank, idx in enumerate(bm25_ranked)}
@@ -387,6 +395,22 @@ class HybridRetriever:
                 elif p.source_type == "literature_review":
                     score *= 1.15
                     reasons.append("Peer-reviewed paper excerpt")
+                elif p.source_type == "lab_experiment":
+                    score *= 1.35 if p.structured_data.get("is_verified") else 1.2
+                    reasons.append("Measured laboratory experiment")
+                elif p.source_type == "characterization_artifact":
+                    score *= 1.25
+                    reasons.append("Multimodal characterization record")
+                elif p.source_type == "copilot_insight":
+                    score *= 1.25
+                    reasons.append("Verified Copilot research insight")
+            if doc_idx in entity_scores and entity_scores[doc_idx] >= 15.0 and p.source_type in (
+                "lab_experiment",
+                "characterization_artifact",
+                "copilot_insight",
+            ):
+                score *= 1.5
+                reasons.append("Direct lab/artifact/insight ID match")
 
             rrf_scores.append((doc_idx, score, reasons))
 

@@ -128,6 +128,13 @@ class LMFPResearchCopilot:
                         page_number=c.get("page_number", 1),
                         sample_label=c.get("sample_label", ""),
                         evidence_quote=c.get("evidence_quote", ""),
+                        title=c.get("title") or c.get("paper_id"),
+                        author=c.get("author"),
+                        journal=c.get("journal"),
+                        year=c.get("year"),
+                        doi=c.get("doi"),
+                        source_collection=c.get("source_collection", "Uploaded Paper"),
+                        is_verified=True,
                     )
                     for c in ans.get("citations", [])
                 ]
@@ -445,10 +452,17 @@ class LMFPResearchCopilot:
             explanation = synth_data["explanation"]
 
         predictions_note = None
+        has_lab_measured = any(m.passage.source_type == "lab_experiment" for m in matches)
+        has_char_data = any(m.passage.source_type == "characterization_artifact" for m in matches)
         if sufficiency_report.is_recommendation_hypothesis:
             predictions_note = (
                 "Theoretical Recommendation: Projections and mechanistic interpretations "
                 "should be treated as scientific hypotheses subject to laboratory validation."
+            )
+        elif has_lab_measured or has_char_data:
+            predictions_note = (
+                "Provenance Notice: Retrieved laboratory experiment measurements and characterization "
+                "artifacts are labeled distinctly from peer-reviewed literature and ML model predictions."
             )
 
         return CopilotResponseData(

@@ -200,6 +200,11 @@ class CopilotCitation:
     evidence_quote: str = ""
     is_verified: bool = True
     conditions: Dict[str, Any] = field(default_factory=dict)
+    title: Optional[str] = None
+    author: Optional[str] = None
+    journal: Optional[str] = None
+    year: Optional[Any] = None
+    source_collection: str = "ECMT Master Literature"
 
 
 @dataclass

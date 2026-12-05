@@ -129,7 +129,33 @@ def strip_internal_reasoning(text: str) -> str:
         flags=re.DOTALL | re.IGNORECASE,
     )
 
+    # 5. Sanitize abruptly truncated mid-sentence endings (e.g. "we don't have a")
+    text = sanitize_truncated_sentences(text.strip())
+
     return text.strip()
+
+
+def sanitize_truncated_sentences(text: str) -> str:
+    """
+    Ensure the response does not terminate with an abrupt, broken, or mid-sentence fragment
+    such as 'we don't have a' or 'based on the'. Truncates cleanly back to the last complete sentence.
+    """
+    if not text:
+        return ""
+    text = text.strip()
+    # If it ends with terminal punctuation or markdown table end, it's complete
+    if re.search(r'[.!?»"”`\)]\s*$', text) or text.endswith("---") or text.endswith("|"):
+        return text
+
+    # Search for the last terminal sentence boundary (. ! ? followed by space or newline)
+    last_end = max(
+        text.rfind(".\n"), text.rfind(". "),
+        text.rfind("!\n"), text.rfind("! "),
+        text.rfind("?\n"), text.rfind("? ")
+    )
+    if last_end > len(text) - 400 and last_end > 50:
+        return text[:last_end + 1].strip()
+    return text
 
 
 def strip_thinking_tokens(text: str) -> str:
@@ -179,7 +205,7 @@ def call_qwen_model(
         "options": {
             "temperature": 0.1,  # Low temperature for strict scientific fidelity
             "top_p": 0.9,
-            "num_predict": 1024,
+            "num_predict": 2048,
         },
     }
     if system_prompt:
@@ -230,7 +256,7 @@ def call_gemini_model(
         "generationConfig": {
             "temperature": 0.1,
             "topP": 0.9,
-            "maxOutputTokens": 1024,
+            "maxOutputTokens": 2048,
         },
     }
     if system_prompt:
@@ -387,7 +413,7 @@ def call_gemini_vision_model(
         "generationConfig": {
             "temperature": 0.1,
             "topP": 0.9,
-            "maxOutputTokens": 1024,
+            "maxOutputTokens": 2048,
         },
     }
     if system_prompt:
